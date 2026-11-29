@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <type_traits>
+#include "AardvarkInput/system_library.h"
 
 namespace WindowsCompat {
 constexpr UINT MouseHorizontalWheel=0x020e;
@@ -75,12 +76,5 @@ inline HMODULE LoadLibrary(const wchar_t* path) {
     SetLastError(error);
     return module;
 }
-inline HMODULE SystemLibrary(const wchar_t* name) {
-    if (!name || std::wcspbrk(name,L"\\/:")) { SetLastError(ERROR_BAD_PATHNAME); return nullptr; }
-    wchar_t path[MAX_PATH]{};
-    const DWORD size=GetSystemDirectoryW(path,MAX_PATH);
-    if (!size || size+1+std::wcslen(name)>=MAX_PATH) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return nullptr; }
-    path[size]=L'\\';std::wmemcpy(path+size+1,name,std::wcslen(name)+1);
-    return LoadLibrary(path);
-}
+using aardvark::input::SystemLibrary;
 }

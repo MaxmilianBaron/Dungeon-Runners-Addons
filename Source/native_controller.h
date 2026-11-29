@@ -1,20 +1,14 @@
 #pragma once
 #include "windows_compat.h"
 #include <windows.h>
-#include <Xinput.h>
 #include "controller.h"
-#include "native_dualsense.h"
+#include "AardvarkInput/windows_devices.h"
 #include "native_reader.h"
 
 class NativeController {
-    using GetState=DWORD (WINAPI*)(DWORD,XINPUT_STATE*);
-    GetState getState=nullptr;
-    bool attempted=false,profileChecked=false,itemProfile=false;
-    bool dualSenseActive=false,allowDualSense=true;
-    unsigned dualSenseGeneration=0;
-    NativeDualSense dualSense;
-    DWORD slot=0;
-    uint64_t nextProbe=0,messageUntil=0;
+    aardvark::input::WindowsDevices devices;
+    bool profileChecked=false,itemProfile=false;
+    uint64_t messageUntil=0;
     std::array<bool,256> held{};
     unsigned mouse=0;
     float remainderX=0,remainderY=0;
@@ -52,39 +46,6 @@ class NativeController {
         return PtInRect(&area,point)!=FALSE;
     }
     void Message(const char* text,uint64_t now) { status.message=text; messageUntil=now+5000; }
-    Controller::Pad ReadPad(uint64_t now,HWND window) {
-        if (!attempted) {
-            attempted=true;
-            for (auto name:{L"xinput1_4.dll",L"xinput1_3.dll",L"xinput9_1_0.dll"}) {
-                const auto module=WindowsCompat::SystemLibrary(name);
-                if (!module) continue;
-                getState=reinterpret_cast<GetState>(GetProcAddress(module,"XInputGetState"));
-                if (getState) break;
-                FreeLibrary(module);
-            }
-        }
-        Controller::Pad pad;
-        if (getState && now>=nextProbe) {
-            XINPUT_STATE state{};
-            bool found=getState(slot,&state)==ERROR_SUCCESS;
-            if (!found) {
-                for (slot=0;slot<XUSER_MAX_COUNT;++slot) if (getState(slot,&state)==ERROR_SUCCESS) { found=true; break; }
-                if (found) Release();
-            }
-            if (found) {
-                if (dualSenseActive) { Release(); dualSense.Disconnect(); dualSenseActive=false; }
-                const auto& value=state.Gamepad;
-                return {true,value.wButtons,value.sThumbLX,value.sThumbLY,value.sThumbRX,value.sThumbRY,value.bLeftTrigger,value.bRightTrigger};
-            }
-            slot=0; nextProbe=now+500;
-        }
-        if (allowDualSense) pad=dualSense.Read(window,now);
-        if (pad.connected && (!dualSenseActive || dualSenseGeneration!=dualSense.Generation())) {
-            Release(); dualSenseActive=true; dualSenseGeneration=dualSense.Generation();
-        }
-        if (!pad.connected) dualSenseActive=false;
-        return pad;
-    }
     static bool Visible(const NativeReader& reader,uintptr_t node) {
         uint32_t flags=0;
         return node && reader.Read(node+0xb4,flags) && (flags&8);
@@ -211,7 +172,7 @@ class NativeController {
         if (!success) { Release(); Message("Controller input could not be delivered.",now); }
     }
 public:
-    explicit NativeController(DWORD (WINAPI* provider)(DWORD,XINPUT_STATE*)=nullptr) : getState(provider),attempted(provider!=nullptr),allowDualSense(provider==nullptr) {}
+    explicit NativeController(aardvark::input::WindowsDevices::XInputProvider provider=nullptr) : devices(provider) {}
     const Controller::Status& Status() const { return status; }
     void Release() {
         for (unsigned key=0;key<held.size();++key) if (held[key] && Key(key,false)) held[key]=false;
@@ -220,11 +181,13 @@ public:
     }
     void Service(const NativeReader& reader,uintptr_t image,const Controller::Settings& settings,HWND window,bool overlay,uint64_t now) {
         if (!settings.enabled) { Release(); status={}; status.message="Controller is off."; return; }
-        const auto pad=ReadPad(now,window);
+        const auto sample=devices.read(window,now);
+        if (sample.device_changed) Release();
+        const auto& pad=sample.pad;
         if (!pad.connected) { Release(); status={}; status.message="Connect an Xbox or PS5 controller. Steam Input: Gamepad template."; return; }
         const bool focused=Foreground(window);
         const auto frame=input.Step(pad,settings,focused,Gameplay(reader,image,overlay),now);
-        status.connected=frame.connected; status.pointer=frame.pointer; status.layer=frame.layer; status.waiting=frame.waiting; status.slot=slot+1;
+        status.connected=frame.connected; status.pointer=frame.pointer; status.layer=frame.layer; status.waiting=frame.waiting; status.slot=sample.slot;
         status.playstation=pad.playstation;
         if (!focused) status.message="Paused while the game is in the background.";
         else if (frame.waiting) status.message="Release the sticks and buttons to continue.";
