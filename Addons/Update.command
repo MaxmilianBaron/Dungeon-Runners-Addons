@@ -3,6 +3,7 @@ set -eu
 base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec /usr/bin/osascript -l JavaScript - "$base" "$@" <<'JAVASCRIPT'
 ObjC.import('Foundation');
+ObjC.bindFunction('flock', ['int', ['int', 'int']]);
 
 var fm = $.NSFileManager.defaultManager;
 var repository = 'MaxmilianBaron/Dungeon-Runners-Addons';
@@ -15,6 +16,7 @@ var licensePaths = [licensePath, 'Addons/Licenses/AardvarkUI-LICENSE.txt',
     'Addons/Licenses/AardvarkHook-LICENSE.txt', 'Addons/Licenses/AardvarkAudio-LICENSE.txt'];
 var licenseText = "MIT License\n\nCopyright (c) 2026 MaxmilianBaron\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n";
 var limit = 16 * 1024 * 1024;
+var launcherBase = '';
 
 function requireValue(condition, message) {
     if (!condition) {
@@ -360,7 +362,100 @@ function graphicsReady(game) {
                  'Open the launcher and select Repair to finish the interrupted graphics change.');
 }
 
+function transactionHash(path) {
+    if (!info(path)) return null;
+    requireValue(regular(path) && info(path).NSFileSize <= limit, 'Invalid addon transaction file.');
+    return fileHash(path);
+}
+
+function recoverAddons(game) {
+    var path = safePath(game, '.dr-client/android-addon-install.json');
+    if (!info(path)) return;
+    var journal = json(path, 131072), seen = {};
+    requireValue(journal && typeof journal.id === 'string' && /^[a-fA-F0-9]{32}$/.test(journal.id) &&
+        typeof journal.committed === 'boolean' && Array.isArray(journal.files) && journal.files.length >= 1 && journal.files.length <= 160,
+        'Invalid addon recovery journal.');
+    var backup = safePath(game, '.dr-client/android-addon-backups/' + journal.id);
+    var otherPaths = ['d3d9.previous.dll', 'Addons/Runtime/ui.bin', 'Addons/Runtime/selection.json',
+        'Addons/Runtime/Update.ps1', 'Addons/Update.cmd', 'Addons/Update.sh'];
+    journal.files.forEach(function(entry) {
+        requireValue(entry && typeof entry.path === 'string' && !seen[entry.path.toLowerCase()] &&
+            (requiredFiles.concat(otherPaths, licensePaths).indexOf(entry.path) >= 0 || /^Addons\/[A-Za-z0-9_-]+\/addon(?:\.saved)?\.ini$/.test(entry.path)) &&
+            [entry.before, entry.after].every(function(value) { return value === null || typeof value === 'string' && /^[a-f0-9]{64}$/.test(value); }) &&
+            (entry.after !== null || entry.before !== null && (entry.path.endsWith('/addon.ini') || entry.path === 'Addons/Runtime/selection.json')),
+            'Invalid addon recovery entry.');
+        seen[entry.path.toLowerCase()] = true;
+        if (!journal.committed) {
+            var current = transactionHash(safePath(game, entry.path));
+            requireValue(current === entry.before || current === entry.after, 'An addon changed during recovery. Files and backups were preserved.');
+            requireValue(entry.before === null || transactionHash(safePath(backup, entry.path)) === entry.before,
+                'An addon recovery backup could not be verified.');
+        }
+    });
+    if (!journal.committed) journal.files.slice().reverse().forEach(function(entry) {
+        var target = safePath(game, entry.path), current = transactionHash(target);
+        if (current === entry.before) return;
+        requireValue(current === entry.after, 'An addon changed during recovery. Files and backups were preserved.');
+        if (entry.before === null) remove(target);
+        else {
+            var original = read(safePath(backup, entry.path), limit);
+            requireValue(hash(original) === entry.before, 'An addon recovery backup changed.');
+            write(target, original);
+            chmod(target, /\.(command|sh)$/.test(entry.path));
+        }
+    });
+    mkdir(backup);
+    var receipt = safePath(backup, journal.committed ? 'installed.json' : 'restored.json');
+    requireValue(fm.moveItemAtPathToPathError($(path), $(receipt), Ref()), 'Could not finalize the addon recovery journal.');
+}
+
+function addonLock(work, name) {
+    var path = safePath(work, name);
+    if (!info(path)) {
+        var prepared = safePath(work, '.lock-' + ObjC.unwrap($.NSUUID.UUID.UUIDString));
+        write(prepared, textData(''));
+        try { fm.moveItemAtPathToPathError($(prepared), $(path), Ref()); }
+        finally { if (info(prepared)) remove(prepared); }
+    }
+    requireValue(regular(path), 'Cannot open the addon installation lock.');
+    var handle = $.NSFileHandle.fileHandleForUpdatingAtPath($(path));
+    requireValue(handle && !handle.isNil(), 'Cannot open the addon installation lock.');
+    // Darwin LOCK_EX | LOCK_NB, shared with the launcher FileStream lock.
+    if ($.flock(handle.fileDescriptor, 6) !== 0) {
+        handle.closeFile;
+        requireValue(false, 'Another launcher operation is running. Try again after it completes.');
+    }
+    return handle;
+}
+
 function install(game, packageRoot, manifest, checkRunning) {
+    checkRunning = checkRunning || gameStopped;
+    var work = safePath(game, '.dr-client'), owner = safePath(work, 'owner');
+    requireValue(!info(work) || regular(owner) || list(work).length === 0, 'The launcher data folder has an unknown owner.');
+    mkdir(work);
+    var gameLock = null, scriptLock = null;
+    try {
+        var stages = launcherBase ? [launcherBase, parent(launcherBase)] : [];
+        var staged = stages.some(function(folder) {
+            return parent(folder) === work && /^addons-[a-f0-9]{32}$/.test(folder.slice(work.length + 1));
+        });
+        if (!staged) gameLock = addonLock(work, 'update.lock');
+        scriptLock = addonLock(work, 'addon-script.lock');
+        if (!info(owner)) write(owner, textData('Dungeon-Runners-Launcher:1'));
+        requireValue(dataText(read(owner, 128)) === 'Dungeon-Runners-Launcher:1', 'The launcher data folder has an unknown owner.');
+        requireValue(!info(safePath(work, 'transaction')) && !info(safePath(work, 'addon-removal.json')),
+            'Open the launcher and select Repair to finish the interrupted operation.');
+        checkRunning();
+        graphicsReady(game);
+        recoverAddons(game);
+        return installLocked(game, packageRoot, manifest, checkRunning);
+    } finally {
+        if (scriptLock) scriptLock.closeFile;
+        if (gameLock) gameLock.closeFile;
+    }
+}
+
+function installLocked(game, packageRoot, manifest, checkRunning) {
     graphicsReady(game);
     checkRunning = checkRunning || gameStopped;
     var files = manifestFiles(manifest);
@@ -408,66 +503,55 @@ function install(game, packageRoot, manifest, checkRunning) {
     ordered = ordered.filter(function(f) { return !f.path.endsWith('/addon.ini') || !regular(safePath(game, f.path)); });
     var pending = ordered.filter(function(file) { var path = safePath(game, file.path); return !regular(path) || fileHash(path) !== file.sha256; });
     if (!pending.length) { graphicsReady(game); chmod(safePath(game, 'Addons/Update.command'), true); return 0; }
-    var backup = safePath(game, 'Addons/Backups/' + new Date().toISOString().replace(/[^0-9]/g, '') + '-' + ObjC.unwrap($.NSUUID.UUID.UUIDString));
+    var identity = ObjC.unwrap($.NSUUID.UUID.UUIDString).replace(/-/g, '').toLowerCase();
+    var backup = safePath(game, '.dr-client/android-addon-backups/' + identity);
+    var journalPath = safePath(game, '.dr-client/android-addon-install.json');
     graphicsReady(game);
-    mkdir(backup);
+    var workspace = temporary();
     var changed = [];
     try {
         pending.forEach(function(file) {
-            var target = safePath(game, file.path), saved = safePath(backup, file.path), existed = regular(target);
-            if (licensePaths.indexOf(file.path) >= 0 && info(target)) {
-                requireValue(regular(target), 'The addon license target is a directory.');
-                return;
-            }
-            if (existed) { write(saved, read(target, limit)); chmod(saved, file.path.endsWith('.command')); }
-            checkRunning();
-            graphicsReady(game);
+            var target = safePath(game, file.path), before = transactionHash(target);
+            if (before !== null && (licensePaths.indexOf(file.path) >= 0 || file.path.endsWith('/addon.ini'))) return;
+            if (before === file.sha256) return;
             var data = localFiles[file.path] || read(safePath(packageRoot, file.path), limit);
             requireValue(hash(data) === file.sha256, 'An installation file changed while being staged.');
-            if (file.path === 'd3d9.dll' && loaderHash) {
-                requireValue(fileHash(loader) === loaderHash, 'The existing d3d9.dll changed during installation.');
+            write(safePath(workspace, file.path), data);
+            if (before !== null) {
+                var previous = read(target, limit);
+                requireValue(hash(previous) === before, 'An addon file changed while being backed up.');
+                write(safePath(backup, file.path), previous);
             }
-            if (licensePaths.indexOf(file.path) >= 0) {
-                var staged = safePath(backup, '.license-pending');
-                write(staged, data);
-                try {
-                    mkdir(parent(target));
-                    if (!fm.moveItemAtPathToPathError($(staged), $(target), Ref())) {
-                        requireValue(regular(safePath(game, file.path)), 'Could not save the addon license.');
-                        return;
-                    }
-                } finally { if (info(staged)) remove(staged); }
-                changed.push({path: file.path, existed: false});
-            } else {
-                changed.push({path: file.path, existed: existed});
-                write(target, data);
-            }
-            chmod(target, file.path.endsWith('.command'));
+            changed.push({path: file.path, before: before, after: file.sha256});
         });
+        if (!changed.length) return 0;
         checkRunning();
         graphicsReady(game);
-        ordered.forEach(function(file) {
-            if (licensePaths.indexOf(file.path) >= 0 && !changed.some(function(item) { return item.path === file.path; })) {
-                requireValue(regular(safePath(game, file.path)), 'The addon license is missing.');
-                return;
-            }
-            requireValue(fileHash(safePath(game, file.path)) === file.sha256, 'Installed file verification failed.');
+        requireValue(transactionHash(loader) === loaderHash, 'The graphics library changed before installation.');
+        changed.forEach(function(entry) {
+            requireValue(transactionHash(safePath(game, entry.path)) === entry.before, 'An addon file changed before installation.');
+        });
+        var journal = {id: identity, committed: false, files: changed};
+        write(journalPath, textData(JSON.stringify(journal)));
+        changed.forEach(function(entry) {
+            checkRunning();
+            var target = safePath(game, entry.path), data = read(safePath(workspace, entry.path), limit);
+            requireValue(transactionHash(target) === entry.before, 'An addon file changed during installation.');
+            requireValue(hash(data) === entry.after, 'An installation file changed while being staged.');
+            write(target, data);
+            chmod(target, entry.path.endsWith('.command'));
+        });
+        changed.forEach(function(entry) {
+            requireValue(transactionHash(safePath(game, entry.path)) === entry.after, 'Installed file verification failed.');
         });
         chmod(safePath(game, 'Addons/Update.command'), true);
-        write(join(backup, 'installation.json'), textData(JSON.stringify({version: manifest.version,
-            files: changed.map(function(file) { return file.path; })}, null, 2) + '\n'));
+        journal.committed = true;
+        write(journalPath, textData(JSON.stringify(journal)));
+        recoverAddons(game);
     } catch (error) {
-        var failures = [];
-        changed.reverse().forEach(function(file) {
-            try {
-                var target = safePath(game, file.path);
-                if (file.existed) { write(target, read(safePath(backup, file.path), limit)); chmod(target, file.path.endsWith('.command')); }
-                else if (info(target)) remove(target);
-            } catch (restoreError) { failures.push(file.path); }
-        });
-        requireValue(!failures.length, 'Installation stopped. Some files could not be restored; backups are in Addons/Backups.');
+        recoverAddons(game);
         throw error;
-    }
+    } finally { if (info(workspace)) remove(workspace); }
     return changed.length;
 }
 
@@ -595,6 +679,7 @@ function run(argv) {
     app.includeStandardAdditions = true;
     try {
         var base = resolve(argv.shift()), mode = 'update', options = {};
+        launcherBase = base;
         if (argv.length && /^(install|update)$/.test(argv[0])) mode = argv.shift();
         while (argv.length) {
             var key = argv.shift();

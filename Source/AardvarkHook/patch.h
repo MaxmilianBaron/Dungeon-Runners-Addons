@@ -14,6 +14,9 @@ struct NativePatchSpec {
 };
 
 class NativePatchSet {
+public:
+    static constexpr size_t Capacity=24;
+private:
     struct Patch {
         NativePatchSpec spec{};
         unsigned char saved[64]{};
@@ -21,7 +24,7 @@ class NativePatchSet {
         void* trampoline=nullptr;
         DWORD protection=0;
     };
-    std::array<Patch,24> patches{};
+    std::array<Patch,Capacity> patches{};
     size_t count=0;
     bool installed=false;
     static bool Read(const void* address,void* result,size_t size) {

@@ -18,7 +18,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -506,7 +505,108 @@ def graphics_ready(game):
             'Open the launcher and select Repair to finish the interrupted graphics change.')
 
 
+def write_atomic(path, data, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix='.addon-write-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            output.write(data)
+            os.chmod(temporary, mode)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def addon_hash(path):
+    if not path.exists():
+        return None
+    require(path.is_file() and path.stat().st_size <= LIMIT, 'Invalid addon transaction file.')
+    return file_hash(path)
+
+
+def recovery_path(relative):
+    return relative in FILES or relative in LICENSE_PATHS or relative in {
+        'd3d9.previous.dll', 'Addons/Runtime/ui.bin', 'Addons/Runtime/selection.json',
+        'Addons/Runtime/Update.ps1', 'Addons/Update.cmd', 'Addons/Update.command', 'Addons/Runtime/macOS.py',
+    } or re.fullmatch(r'Addons/[A-Za-z0-9_-]+/addon(?:\.saved)?\.ini', relative) is not None
+
+
+def recover_addons(game):
+    journal_path = child(game, '.dr-client/android-addon-install.json')
+    if not journal_path.exists():
+        return
+    journal = read_json(journal_path, 131072)
+    require(isinstance(journal, dict), 'Invalid addon recovery journal.')
+    identity, files, committed = journal.get('id'), journal.get('files'), journal.get('committed')
+    require(isinstance(identity, str) and re.fullmatch(r'[0-9a-fA-F]{32}', identity) and
+            isinstance(committed, bool) and isinstance(files, list) and 1 <= len(files) <= 160,
+            'Invalid addon recovery journal.')
+    backup = child(game, '.dr-client/android-addon-backups/' + identity)
+    seen = set()
+    for entry in files:
+        require(isinstance(entry, dict) and set(entry) == {'path', 'before', 'after'}, 'Invalid addon recovery entry.')
+        relative, before, after = entry['path'], entry['before'], entry['after']
+        require(isinstance(relative, str) and recovery_path(relative) and relative.casefold() not in seen and
+                all(value is None or isinstance(value, str) and HASH.fullmatch(value) for value in (before, after)) and
+                (after is not None or before is not None and (relative.endswith('/addon.ini') or relative == 'Addons/Runtime/selection.json')),
+                'Invalid addon recovery entry.')
+        seen.add(relative.casefold())
+        if not committed:
+            require(addon_hash(child(game, relative)) in (before, after), 'An addon changed during recovery. Files and backups were preserved.')
+            require(before is None or addon_hash(child(backup, relative)) == before, 'An addon recovery backup could not be verified.')
+    if not committed:
+        for entry in reversed(files):
+            relative, before, after = entry['path'], entry['before'], entry['after']
+            target = child(game, relative)
+            current = addon_hash(target)
+            if current == before:
+                continue
+            require(current == after, 'An addon changed during recovery. Files and backups were preserved.')
+            if before is None:
+                target.unlink()
+            else:
+                original = child(backup, relative).read_bytes()
+                require(digest(original) == before, 'An addon recovery backup changed.')
+                write_atomic(target, original, 0o755 if relative.endswith(('.command', '.sh')) else 0o644)
+    backup.mkdir(parents=True, exist_ok=True)
+    receipt = child(backup, 'installed.json' if committed else 'restored.json')
+    require(not receipt.exists(), 'An addon recovery receipt already exists.')
+    os.replace(journal_path, receipt)
+
+
 def install(game, package, manifest, check_running=game_stopped):
+    import fcntl
+
+    identity = b'Dungeon-Runners-Launcher:1'
+    work = child(game, '.dr-client')
+    owner = child(work, 'owner')
+    require(not work.exists() or owner.is_file() or not any(work.iterdir()), 'The launcher data folder has an unknown owner.')
+    work.mkdir(parents=True, exist_ok=True)
+    launcher_path = Path(os.environ.get('DR_ADDONS_LAUNCHER', ''))
+    launcher_stage = any(folder.parent == work and re.fullmatch(r'addons-[0-9a-f]{32}', folder.name)
+                         for folder in (launcher_path.parent, launcher_path.parent.parent))
+    with child(work, 'update.lock').open('a+b') as launcher_lock, child(work, 'addon-script.lock').open('a+b') as script_lock:
+        try:
+            if not launcher_stage:
+                fcntl.flock(launcher_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(script_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise InstallError('Another launcher operation is running. Try again after it completes.') from error
+        if not owner.exists():
+            write_atomic(owner, identity)
+        require(owner.stat().st_size == len(identity) and owner.read_bytes() == identity, 'The launcher data folder has an unknown owner.')
+        require(not child(work, 'transaction').exists() and not child(work, 'addon-removal.json').exists(),
+                'Open the launcher and select Repair to finish the interrupted operation.')
+        check_running()
+        graphics_ready(game)
+        recover_addons(game)
+        return install_locked(game, package, manifest, check_running)
+
+
+def install_locked(game, package, manifest, check_running):
     graphics_ready(game)
     files = validate_manifest(manifest)
     validate_client(game, manifest)
@@ -535,8 +635,8 @@ def install(game, package, manifest, check_running=game_stopped):
         require(preserved.is_file() and file_hash(preserved) in manifest.get('chainLoaders', []) and
                 ('d3d9.previous.dll' not in local_files or file_hash(preserved) == loader_hash),
                 'A different d3d9.previous.dll already exists. Both libraries were left untouched.')
-    identity = time.strftime('%Y%m%d-%H%M%S', time.gmtime()) + '-' + uuid.uuid4().hex[:8]
-    backup = child(game, 'Addons/Backups/' + identity)
+    identity = uuid.uuid4().hex
+    backup = child(game, '.dr-client/android-addon-backups/' + identity)
     pending = child(game, 'Addons/Runtime/.install-' + identity)
     for relative in local_files:
         target = child(game, relative)
@@ -559,75 +659,54 @@ def install(game, package, manifest, check_running=game_stopped):
         child(game, 'Addons/Update.sh').chmod(0o755)
         return 0
     graphics_ready(game)
-    backup.mkdir(parents=True)
     pending.mkdir(parents=True)
     changed = []
+    journal_path = child(game, '.dr-client/android-addon-install.json')
     try:
         for item in ordered:
             relative = item['path']
             target = child(game, relative)
-            if relative in LICENSE_PATHS and target.exists():
-                require(target.is_file(), 'The addon license target is a directory.')
+            before = addon_hash(target)
+            if before is not None and (relative in LICENSE_PATHS or relative.endswith('/addon.ini')):
                 continue
-            if target.is_file() and file_hash(target) == item['sha256']:
+            if before == item['sha256']:
                 if relative.endswith('.sh'):
                     graphics_ready(game)
                     target.chmod(0o755)
                 continue
             staged = child(pending, relative)
             saved = child(backup, relative)
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if relative in local_files:
-                staged.write_bytes(local_files[relative])
-            else:
-                shutil.copyfile(child(package, relative), staged)
-            require(file_hash(staged) == item['sha256'], 'An installation file changed while being staged.')
-            staged.chmod(0o755 if relative.endswith('.sh') else 0o644)
-            exists = target.exists()
-            if relative in LICENSE_PATHS and exists:
-                require(child(game, relative).is_file(), 'The addon license target is a directory.')
-                continue
-            if exists:
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, saved)
-            check_running()
-            graphics_ready(game)
-            if relative == 'd3d9.dll' and loader_hash:
-                require(file_hash(loader) == loader_hash, 'The existing d3d9.dll changed during installation.')
-            if relative in LICENSE_PATHS:
-                try:
-                    with target.open('xb') as output:
-                        changed.append((relative, False))
-                        output.write(local_files[relative])
-                except FileExistsError:
-                    require(child(game, relative).is_file(), 'The addon license target is a directory.')
-                continue
-            os.replace(staged, target)
-            changed.append((relative, exists))
+            data = local_files[relative] if relative in local_files else child(package, relative).read_bytes()
+            require(digest(data) == item['sha256'], 'An installation file changed while being staged.')
+            write_atomic(staged, data, 0o755 if relative.endswith('.sh') else 0o644)
+            if before is not None:
+                original = target.read_bytes()
+                require(digest(original) == before, 'An addon file changed while being backed up.')
+                write_atomic(saved, original)
+            changed.append({'path': relative, 'before': before, 'after': item['sha256']})
+        if not changed:
+            return 0
         check_running()
         graphics_ready(game)
-        for item in ordered:
-            if item['path'] in LICENSE_PATHS and (item['path'], False) not in changed:
-                require(child(game, item['path']).is_file(), 'The addon license is missing.')
-                continue
-            require(file_hash(child(game, item['path'])) == item['sha256'], 'Installed file verification failed.')
-        (backup / 'installation.json').write_text(json.dumps({
-            'version': manifest['version'], 'files': [p for p, _ in changed],
-        }, indent=2) + '\n', encoding='utf-8')
-    except BaseException as original:
-        failures = []
-        for relative, existed in reversed(changed):
-            try:
-                target = child(game, relative)
-                if existed:
-                    shutil.copy2(child(backup, relative), target)
-                else:
-                    target.unlink()
-            except (OSError, InstallError):
-                failures.append(relative)
-        if failures:
-            raise InstallError('Installation stopped. Some files could not be restored; backups are in Addons/Backups.') from original
+        require(addon_hash(loader) == loader_hash, 'The graphics library changed before installation.')
+        require(all(addon_hash(child(game, item['path'])) == item['before'] for item in changed),
+                'An addon file changed before installation.')
+        journal = {'id': identity, 'committed': False, 'files': changed}
+        write_atomic(journal_path, json.dumps(journal).encode('utf-8'))
+        for item in changed:
+            check_running()
+            relative = item['path']
+            target, staged = child(game, relative), child(pending, relative)
+            require(addon_hash(target) == item['before'], 'An addon file changed during installation.')
+            require(addon_hash(staged) == item['after'], 'An installation file changed while being staged.')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged, target)
+        require(all(addon_hash(child(game, item['path'])) == item['after'] for item in changed), 'Installed file verification failed.')
+        journal['committed'] = True
+        write_atomic(journal_path, json.dumps(journal).encode('utf-8'))
+        recover_addons(game)
+    except BaseException:
+        recover_addons(game)
         raise
     finally:
         shutil.rmtree(pending)

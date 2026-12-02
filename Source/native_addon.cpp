@@ -1098,6 +1098,7 @@ static HookSpec hooks[] = {
     {0x1c3c7f, "8b108bc88b4258ffd05368ffc30400", reinterpret_cast<void*>(WellFinalizedHook), &WellFinalizedOriginal},
     {0x9a40, "6aff6838bb7d0064a1000000005064892500", reinterpret_cast<void*>(WellLoginHook), &WellLoginOriginal},
 };
+static_assert(std::size(hooks)<=NativePatchSet::Capacity,"Native hook table exceeds its patch capacity");
 
 static bool Matches(const HookSpec& hook) {
     const size_t count = std::strlen(hook.bytes) / 2;

@@ -330,8 +330,14 @@ static void OpenReport(uint64_t dungeon = 0);
 
 static void SavePreferences() {
     if (settingsFile.empty()) return;
-    std::ofstream output(std::filesystem::u8path(settingsFile + ".prefs"), std::ios::trunc);
+    const auto path = std::filesystem::u8path(settingsFile + ".prefs");
+    auto pending = path;
+    pending += L".pending-" + std::to_wstring(GetCurrentProcessId());
+    std::ofstream output(pending, std::ios::trunc);
     output << (visible ? 1 : 0) << ' ' << mode << ' ' << (measurementEnabled ? 1 : 0) << ' ' << direction << ' ' << meterScalePercent << ' ' << (accuracyView ? 1 : 0) << '\n';
+    output.close();
+    if (!output.good() || !MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        DeleteFileW(pending.c_str());
 }
 
 static bool SaveHotkey() {

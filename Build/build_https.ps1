@@ -4,13 +4,13 @@ $repository=Split-Path $PSScriptRoot
 $source=Join-Path $repository 'Source/Https'
 $dependencies=Join-Path $repository '.build/dependencies'
 [IO.Directory]::CreateDirectory($dependencies) | Out-Null
-$archive=Join-Path $dependencies 'mbedtls-3.6.7.tar.bz2'
-$checksum='a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6'
+$archive=Join-Path $dependencies 'mbedtls-3.6.8.tar.bz2'
+$checksum='bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b'
 if (-not (Test-Path -LiteralPath $archive) -or (Get-FileHash -LiteralPath $archive).Hash -ne $checksum) {
-    Invoke-WebRequest -Uri 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2' -OutFile $archive -UseBasicParsing
+    Invoke-WebRequest -Uri 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2' -OutFile $archive -UseBasicParsing
 }
 if ((Get-FileHash -LiteralPath $archive).Hash -ne $checksum) { throw 'TLS dependency verification failed.' }
-if (-not (Test-Path -LiteralPath (Join-Path $dependencies 'mbedtls-3.6.7'))) {
+if (-not (Test-Path -LiteralPath (Join-Path $dependencies 'mbedtls-3.6.8'))) {
     & python -m tarfile -e $archive $dependencies
     if ($LASTEXITCODE -ne 0) { throw 'TLS dependency extraction failed.' }
 }
@@ -32,9 +32,9 @@ if ($LASTEXITCODE -ne 0) { throw 'TLS library configuration failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'TLS library build failed.' }
 $licenses=Join-Path $OutputDirectory 'Addons/Licenses'
 [IO.Directory]::CreateDirectory($licenses) | Out-Null
-Copy-Item -LiteralPath (Join-Path $dependencies 'mbedtls-3.6.7/LICENSE') -Destination (Join-Path $licenses 'MbedTLS-LICENSE.txt') -Force
+Copy-Item -LiteralPath (Join-Path $dependencies 'mbedtls-3.6.8/LICENSE') -Destination (Join-Path $licenses 'MbedTLS-LICENSE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $source 'MPL-2.0.txt') -Destination (Join-Path $licenses 'MozillaCA-LICENSE.txt') -Force
-$notices="Dungeon Runners Addons third-party notices`r`n`r`nMbed TLS 3.6.7, used under Apache-2.0.`r`nSource: https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.7`r`n`r`n"+[IO.File]::ReadAllText((Join-Path $licenses 'MbedTLS-LICENSE.txt'))+"`r`nMozilla CA certificate bundle, used under MPL-2.0.`r`nSource: https://github.com/MaxmilianBaron/Dungeon-Runners-Addons/tree/main/Source/Https`r`n`r`n"+[IO.File]::ReadAllText((Join-Path $licenses 'MozillaCA-LICENSE.txt'))
+$notices="Dungeon Runners Addons third-party notices`r`n`r`nMbed TLS 3.6.8, used under Apache-2.0.`r`nSource: https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8`r`n`r`n"+[IO.File]::ReadAllText((Join-Path $licenses 'MbedTLS-LICENSE.txt'))+"`r`nMozilla CA certificate bundle, used under MPL-2.0.`r`nSource: https://github.com/MaxmilianBaron/Dungeon-Runners-Addons/tree/main/Source/Https`r`n`r`n"+[IO.File]::ReadAllText((Join-Path $licenses 'MozillaCA-LICENSE.txt'))
 $noticePath=Join-Path $OutputDirectory 'notices.generated.txt'
 [IO.File]::WriteAllText($noticePath,$notices,[Text.UTF8Encoding]::new($false))
 $resourcePath=Join-Path $OutputDirectory 'notices.generated.rc'

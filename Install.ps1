@@ -279,7 +279,121 @@ function Assert-GraphicsReady([string]$Game) {
     if (Test-Path -LiteralPath (Get-ChildPath $Game '.dr-client/graphics-transaction.json')) { throw 'Open the launcher and select Repair to finish the interrupted graphics change.' }
 }
 
+function Test-AddonTransactionPath([string]$Path) {
+    $Path -cin @('d3d9.dll','d3d9.previous.dll','Addons/Runtime/Addons.dll','Addons/Runtime/ui.bin',
+        'Addons/Runtime/ui-resources.json','Addons/Runtime/selection.json','Addons/Update.cmd','Addons/Runtime/Update.ps1',
+        'Addons/Update.sh','Addons/Update.command','Addons/Runtime/macOS.py') -or
+        $Path -cmatch '^Addons/(?:Licenses/[A-Za-z0-9_-]+\.txt|[A-Za-z0-9_-]+/addon(?:\.saved)?\.ini)$'
+}
+
+function Get-AddonFileHash([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or (Get-Item -LiteralPath $Path).Length -gt 33554432) {
+        throw 'An addon file is not a regular file of the expected size.'
+    }
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Write-AddonTransactionFile([string]$Path,[byte[]]$Bytes) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    $null = [IO.Directory]::CreateDirectory($parent)
+    $stage = Join-Path $parent ('addon-write-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+    try {
+        $stream = [IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try { $stream.Write($Bytes,0,$Bytes.Length); $stream.Flush($true) }
+        finally { $stream.Dispose() }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($stage,$Path,[NullString]::Value) }
+        else { [IO.File]::Move($stage,$Path) }
+    } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
+}
+
+function Save-AddonJournal([string]$Path,$Journal) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Journal | ConvertTo-Json -Depth 5 -Compress))
+    Write-AddonTransactionFile $Path $bytes
+}
+
+function Restore-AddonTransaction([string]$Game) {
+    $path = Get-ChildPath $Game '.dr-client/android-addon-install.json'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $file = Get-Item -LiteralPath $path
+    if ($file.PSIsContainer -or $file.Length -gt 131072) { throw 'Invalid addon recovery journal.' }
+    $journal = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    if ($journal.id -cnotmatch '^[0-9a-fA-F]{32}$' -or $journal.committed -isnot [bool] -or @($journal.files).Count -notin (1..160)) {
+        throw 'Invalid addon recovery journal.'
+    }
+    $backup = Get-ChildPath $Game ('.dr-client/android-addon-backups/'+$journal.id)
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $journal.files) {
+        if (-not (Test-AddonTransactionPath $entry.path) -or -not $seen.Add($entry.path) -or
+            ($null -ne $entry.before -and $entry.before -cnotmatch '^[0-9a-f]{64}$') -or
+            ($null -ne $entry.after -and $entry.after -cnotmatch '^[0-9a-f]{64}$') -or
+            ($null -eq $entry.after -and ($null -eq $entry.before -or
+                ($entry.path -cne 'Addons/Runtime/selection.json' -and $entry.path -cnotmatch '/addon\.ini$')))) {
+            throw 'Invalid addon recovery file.'
+        }
+        if ($journal.committed) { continue }
+        $current = Get-AddonFileHash (Get-ChildPath $Game $entry.path)
+        if ($current -cne $entry.before -and $current -cne $entry.after) { throw 'An addon changed during recovery. Files and backups were preserved.' }
+        if ($null -ne $entry.before -and (Get-AddonFileHash (Get-ChildPath $backup $entry.path)) -cne $entry.before) {
+            throw 'An addon recovery backup could not be verified.'
+        }
+    }
+    if (-not $journal.committed) {
+        for ($i=$journal.files.Count-1;$i -ge 0;$i--) {
+            $entry = $journal.files[$i]
+            $target = Get-ChildPath $Game $entry.path
+            $current = Get-AddonFileHash $target
+            if ($current -ceq $entry.before) { continue }
+            if ($current -cne $entry.after) { throw 'An addon changed during recovery. Files and backups were preserved.' }
+            if ($null -eq $entry.before) { [IO.File]::Delete($target) }
+            else {
+                $original = [IO.File]::ReadAllBytes((Get-ChildPath $backup $entry.path))
+                if ((Get-BytesHash $original) -cne $entry.before) { throw 'An addon recovery backup changed.' }
+                Write-AddonTransactionFile $target $original
+            }
+        }
+    }
+    $null = [IO.Directory]::CreateDirectory($backup)
+    $receipt = if ($journal.committed) { 'installed.json' } else { 'restored.json' }
+    [IO.File]::Move($path,(Get-ChildPath $backup $receipt))
+}
+
 function Install-Addons([string]$Game,[string]$Package) {
+    $Game = [IO.Path]::GetFullPath($Game)
+    $exe = Get-ChildPath $Game 'DungeonRunners.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Choose the folder containing DungeonRunners.exe.' }
+    $work = Get-ChildPath $Game '.dr-client'
+    $owner = Get-ChildPath $work 'owner'
+    if ([IO.Directory]::Exists($work) -and -not [IO.File]::Exists($owner) -and @(Get-ChildItem -LiteralPath $work -Force).Count) {
+        throw 'The launcher data folder has an unknown owner.'
+    }
+    $null = [IO.Directory]::CreateDirectory($work)
+    $gameLock = $null
+    $scriptLock = $null
+    try {
+        $launcherStaging = ([IO.Path]::GetDirectoryName($PSScriptRoot) -ieq $work) -and
+            ([IO.Path]::GetFileName($PSScriptRoot) -cmatch '^addons-[0-9a-f]{32}$')
+        if (-not $launcherStaging) {
+            try { $gameLock = [IO.File]::Open((Get-ChildPath $work 'update.lock'),'OpenOrCreate','ReadWrite','None') }
+            catch { throw 'Another launcher operation is running. Try again after it completes.' }
+        }
+        if (-not [IO.File]::Exists($owner)) { Write-AddonTransactionFile $owner ([Text.Encoding]::ASCII.GetBytes('Dungeon-Runners-Launcher:1')) }
+        if ([IO.File]::ReadAllText($owner) -cne 'Dungeon-Runners-Launcher:1') { throw 'The launcher data folder has an unknown owner.' }
+        $scriptLock = [IO.File]::Open((Get-ChildPath $work 'addon-script.lock'),'OpenOrCreate','ReadWrite','None')
+        if (Get-Process -Name DungeonRunners,DungeonRunners118 -ErrorAction SilentlyContinue) { throw 'Close Dungeon Runners before installing or updating addons.' }
+        if ((Test-Path -LiteralPath (Get-ChildPath $work 'transaction')) -or (Test-Path -LiteralPath (Get-ChildPath $work 'addon-removal.json'))) {
+            throw 'Open the launcher and select Repair to finish the interrupted operation.'
+        }
+        Assert-GraphicsReady $Game
+        Restore-AddonTransaction $Game
+        Install-AddonsLocked $Game $Package
+    } finally {
+        if ($scriptLock) { $scriptLock.Dispose() }
+        if ($gameLock) { $gameLock.Dispose() }
+    }
+}
+
+function Install-AddonsLocked([string]$Game,[string]$Package) {
     $Game = [IO.Path]::GetFullPath($Game)
     $Package = [IO.Path]::GetFullPath($Package)
     Assert-GraphicsReady $Game
@@ -300,7 +414,7 @@ function Install-Addons([string]$Game,[string]$Package) {
     $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $manifest.files) {
         if ($file.path -in $licenseRelatives) { throw 'The addon licenses are managed separately from package files.' }
-        if ($file.path -notin @('d3d9.dll','Addons/Update.cmd','Addons/Runtime/Update.ps1') -and $file.path -notmatch '^Addons/[A-Za-z0-9_-]+/(?:[A-Za-z0-9_.-]+\.(?:dll|txt|md|json)|addon\.ini)$') { throw 'The package contains an unsupported installation target.' }
+        if (-not (Test-AddonTransactionPath $file.path) -or $file.path -cin @('d3d9.previous.dll','Addons/Runtime/selection.json','Addons/Runtime/ui.bin') -or $file.path -cmatch '/addon\.saved\.ini$') { throw 'The package contains an unsupported installation target.' }
         if (-not $paths.Add($file.path)) { throw 'Duplicate package file.' }
         $source = Get-ChildPath $Package $file.path
         $null = Get-ChildPath $Game $file.path
@@ -332,9 +446,9 @@ function Install-Addons([string]$Game,[string]$Package) {
     foreach ($relative in $licenseRelatives) {
         if (-not (Test-Path -LiteralPath (Get-ChildPath $Game $relative))) { $localFiles[$relative] = Get-AddonLicenseBytes }
     }
-    $identity = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
-    $backupRoot = Get-ChildPath $Game ('Addons\Backups\'+$identity)
-    $pendingRoot = Get-ChildPath $Game ('Addons\Runtime\.install-'+$identity)
+    $identity = [Guid]::NewGuid().ToString('N')
+    $backupRoot = Get-ChildPath $Game ('.dr-client/android-addon-backups/'+$identity)
+    $pendingRoot = Get-ChildPath $Game ('Addons/Runtime/.install-'+$identity)
     $files = @($manifest.files | Where-Object path -ne 'd3d9.dll') + @($localFiles.Keys | ForEach-Object { [pscustomobject]@{path=$_; sha256=(Get-BytesHash $localFiles[$_])} }) + @($manifest.files | Where-Object path -eq 'd3d9.dll')
     $selection = Get-AddonSelection $Game
     if ($null -ne $selection) { $files = @($files | Where-Object { -not $_.path.EndsWith('/addon.ini') -or $selection.Contains($_.path) }) }
@@ -348,58 +462,49 @@ function Install-Addons([string]$Game,[string]$Package) {
         return ('Version V'+$manifest.version+' is already installed.')
     }
     Assert-GraphicsReady $Game
-    New-Item -ItemType Directory -Path $backupRoot,$pendingRoot -Force | Out-Null
-    $changed = [Collections.Generic.List[object]]::new()
+    $journalPath = Get-ChildPath $Game '.dr-client/android-addon-install.json'
+    $entries = [Collections.Generic.List[object]]::new()
     try {
-        foreach ($file in $files) {
+        foreach ($file in $needed) {
             $destination = Get-ChildPath $Game $file.path
-            $expected = $file.sha256
-            if ($file.path -in $licenseRelatives -and (Test-Path -LiteralPath $destination)) {
-                if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) { throw 'The addon license target is a directory.' }
-                continue
-            }
-            if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expected) { continue }
+            $before = Get-AddonFileHash $destination
+            if ($null -ne $before -and ($file.path -in $licenseRelatives -or $file.path.EndsWith('/addon.ini'))) { continue }
+            if ($before -ceq $file.sha256) { continue }
             $pending = Get-ChildPath $pendingRoot $file.path
-            $backup = Get-ChildPath $backupRoot $file.path
-            New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)),([IO.Path]::GetDirectoryName($pending)) -Force | Out-Null
-            if ($localFiles.ContainsKey($file.path)) { [IO.File]::WriteAllBytes($pending,$localFiles[$file.path]) }
-            else { Copy-Item -LiteralPath (Get-ChildPath $Package $file.path) -Destination $pending }
-            if ((Get-FileHash -LiteralPath $pending).Hash.ToLowerInvariant() -ne $expected) { throw 'An installation file changed while being staged.' }
+            $source = if ($localFiles.ContainsKey($file.path)) { $localFiles[$file.path] } else { [IO.File]::ReadAllBytes((Get-ChildPath $Package $file.path)) }
+            if ((Get-BytesHash $source) -cne $file.sha256) { throw 'An installation file changed while being staged.' }
+            Write-AddonTransactionFile $pending $source
+            if ($null -ne $before) {
+                $original = [IO.File]::ReadAllBytes($destination)
+                if ((Get-BytesHash $original) -cne $before) { throw 'An addon file changed while being backed up.' }
+                Write-AddonTransactionFile (Get-ChildPath $backupRoot $file.path) $original
+            }
+            $entries.Add([pscustomobject]@{path=$file.path; before=$before; after=$file.sha256})
+        }
+        if (-not $entries.Count) { return ('Version V'+$manifest.version+' is already installed.') }
+        foreach ($entry in $entries) {
+            if ((Get-AddonFileHash (Get-ChildPath $Game $entry.path)) -cne $entry.before) { throw 'An addon file changed before installation.' }
+        }
+        if ((Get-AddonFileHash $loader) -cne $(if ($loaderHash) { $loaderHash } else { $null })) { throw 'The graphics library changed before installation.' }
+        $journal = [pscustomobject]@{id=$identity; committed=$false; files=$entries.ToArray()}
+        Save-AddonJournal $journalPath $journal
+        foreach ($entry in $entries) {
             if (Get-Process -Name DungeonRunners,DungeonRunners118 -ErrorAction SilentlyContinue) { throw 'Close Dungeon Runners before installing or updating addons.' }
-            Assert-GraphicsReady $Game
-            if ($file.path -eq 'd3d9.dll' -and $loaderHash -and (Get-FileHash -LiteralPath $loader).Hash.ToLowerInvariant() -ne $loaderHash) { throw 'The existing d3d9.dll changed during installation.' }
-            $existed = Test-Path -LiteralPath $destination
-            if ($existed -and $file.path -in $licenseRelatives) {
-                $null = Get-ChildPath $Game $file.path
-                if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) { throw 'The addon license target is a directory.' }
-                continue
-            }
-            if ($existed) {
-                New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($backup)) -Force | Out-Null
-                [IO.File]::Replace($pending,$destination,$backup)
-            } else { [IO.File]::Move($pending,$destination) }
-            $changed.Add([pscustomobject]@{destination=$destination; backup=$backup; existed=$existed})
+            $destination = Get-ChildPath $Game $entry.path
+            if ((Get-AddonFileHash $destination) -cne $entry.before) { throw 'An addon file changed during installation.' }
+            $bytes = [IO.File]::ReadAllBytes((Get-ChildPath $pendingRoot $entry.path))
+            if ((Get-BytesHash $bytes) -cne $entry.after) { throw 'An installation file changed while being staged.' }
+            Write-AddonTransactionFile $destination $bytes
         }
-        foreach ($file in $files) {
-            $target = Get-ChildPath $Game $file.path
-            if ($file.path -in $licenseRelatives -and -not @($changed | Where-Object destination -eq $target).Count) {
-                if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'The addon license is missing.' }
-                continue
-            }
-            if ((Get-FileHash -LiteralPath (Get-ChildPath $Game $file.path)).Hash.ToLowerInvariant() -ne $file.sha256) { throw 'Installed file verification failed.' }
+        foreach ($entry in $entries) {
+            if ((Get-AddonFileHash (Get-ChildPath $Game $entry.path)) -cne $entry.after) { throw 'Installed file verification failed.' }
         }
-        [pscustomobject]@{version=$manifest.version; installedUtc=[DateTime]::UtcNow.ToString('o'); files=$changed; clientSha256=$clientHash} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $backupRoot 'installation.json') -Encoding UTF8
+        $journal.committed = $true
+        Save-AddonJournal $journalPath $journal
+        Restore-AddonTransaction $Game
     } catch {
         $failure = $_
-        $restoreFailed = $false
-        for ($i=$changed.Count-1;$i -ge 0;$i--) {
-            $item = $changed[$i]
-            try {
-                if ($item.existed) { Copy-Item -LiteralPath $item.backup -Destination $item.destination -Force }
-                elseif (Test-Path -LiteralPath $item.destination) { Remove-Item -LiteralPath $item.destination }
-            } catch { $restoreFailed = $true }
-        }
-        if ($restoreFailed) { throw 'Installation stopped. Some files could not be restored; backups are in Addons/Backups.' }
+        Restore-AddonTransaction $Game
         throw $failure
     } finally {
         if (Test-Path -LiteralPath $pendingRoot) {

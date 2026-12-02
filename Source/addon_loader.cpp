@@ -32,6 +32,21 @@ static void WriteStatus(const wchar_t* directory, const char* message, DWORD err
     CloseHandle(output);
 }
 
+static bool BindGraphics(const wchar_t* path, bool chained) {
+    const HMODULE library = WindowsCompat::LoadLibrary(path);
+    if (!library) return false;
+    const bool recursive = chained && GetProcAddress(library, "DungeonRunnersAddonsLoaderVersion");
+    const auto factory = reinterpret_cast<decltype(createD3D)>(GetProcAddress(library, "Direct3DCreate9"));
+    if (recursive || !factory) {
+        FreeLibrary(library);
+        SetLastError(recursive ? ERROR_INVALID_DATA : ERROR_PROC_NOT_FOUND);
+        return false;
+    }
+    graphicsD3D = library;
+    createD3D = factory;
+    return true;
+}
+
 static BOOL CALLBACK InitializeLoader() {
     wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{};
     DWORD length = GetModuleFileNameW(nullptr, directory, MAX_PATH);
@@ -43,41 +58,35 @@ static BOOL CALLBACK InitializeLoader() {
         }
     }
     bool chained = false;
+    DWORD wrapperError = ERROR_SUCCESS;
     if (game) {
         if (!JoinPath(path, directory, L"d3d9.previous.dll")) return TRUE;
         const DWORD attributes = GetFileAttributesW(path);
         if (attributes != INVALID_FILE_ATTRIBUTES) {
-            if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
-                WriteStatus(directory, "The preserved d3d9 library is not a regular file", ERROR_BAD_PATHNAME);
-                return TRUE;
-            }
-            chained = true;
+            if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) wrapperError = ERROR_BAD_PATHNAME;
+            else if (!(chained = BindGraphics(path, true))) wrapperError = GetLastError();
         } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
-            WriteStatus(directory, "Cannot inspect the preserved d3d9 library", GetLastError());
-            return TRUE;
+            wrapperError = GetLastError();
         }
     }
     if (!chained) {
         wchar_t system[MAX_PATH]{};
         length = GetSystemDirectoryW(system, MAX_PATH);
         if (!length || length >= MAX_PATH || !JoinPath(path, system, L"d3d9.dll")) return TRUE;
-    }
-    graphicsD3D = WindowsCompat::LoadLibrary(path);
-    const DWORD graphicsError = GetLastError();
-    if (!graphicsD3D) {
-        if (game) WriteStatus(directory, chained ? "Cannot load d3d9.previous.dll; original file was preserved" : "Cannot load system d3d9.dll", graphicsError);
-        return TRUE;
-    }
-    if (chained && GetProcAddress(graphicsD3D, "DungeonRunnersAddonsLoaderVersion")) {
-        WriteStatus(directory, "The preserved d3d9 library points to another addon loader", ERROR_INVALID_DATA);
-        return TRUE;
-    }
-    createD3D = reinterpret_cast<decltype(createD3D)>(GetProcAddress(graphicsD3D, "Direct3DCreate9"));
-    if (!createD3D) {
-        if (game) WriteStatus(directory, "The graphics library has no Direct3DCreate9 export", ERROR_PROC_NOT_FOUND);
-        return TRUE;
+        if (!BindGraphics(path, false)) {
+            if (game) WriteStatus(directory, "Cannot load system d3d9.dll", GetLastError());
+            return TRUE;
+        }
     }
     if (!game) return TRUE;
+    for (const wchar_t* transaction : {L".dr-client\\transaction\\journal.json", L".dr-client\\android-addon-install.json",
+            L".dr-client\\addon-removal.json", L".dr-client\\graphics-transaction.json"}) {
+        if (!JoinPath(path, directory, transaction)) return TRUE;
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            WriteStatus(directory, "An installation transaction is pending; graphics remain available. Run Repair before using addons", ERROR_BUSY);
+            return TRUE;
+        }
+    }
     if (!JoinPath(path, directory, L"Addons\\Runtime\\Addons.dll")) {
         WriteStatus(directory, "Addon path is too long; graphics remain available", ERROR_FILENAME_EXCED_RANGE);
         return TRUE;
@@ -97,7 +106,9 @@ static BOOL CALLBACK InitializeLoader() {
         WriteStatus(directory, "DamageMeter initialization declined; see DamageMeter/status.txt", ERROR_SUCCESS);
         return TRUE;
     }
-    WriteStatus(directory, chained ? "Loaded Addons/Runtime/Addons.dll and preserved d3d9.previous.dll" : "Loaded Addons/Runtime/Addons.dll", ERROR_SUCCESS);
+    const char* message = wrapperError != ERROR_SUCCESS ? "Loaded Addons with system graphics; d3d9.previous.dll was not usable" :
+        chained ? "Loaded Addons/Runtime/Addons.dll and preserved d3d9.previous.dll" : "Loaded Addons/Runtime/Addons.dll";
+    WriteStatus(directory, message, wrapperError);
     return TRUE;
 }
 

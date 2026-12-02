@@ -8,6 +8,11 @@
     "test": "node --test test.mjs"
   },
   "devDependencies": {
-    "wrangler": "4.137.0"
+    "wrangler": "4.170.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.1"
+    }
   }
 }
