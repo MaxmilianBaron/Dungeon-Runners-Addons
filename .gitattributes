@@ -23,12 +23,11 @@ CMakeLists.txt linguist-language=CMake linguist-detectable -linguist-documentati
 *.mjs linguist-language=JavaScript linguist-detectable -linguist-documentation
 /TradeService/migrations/*.sql linguist-language=SQL linguist-detectable -linguist-documentation
 /Addons/**/addon.ini linguist-language=INI linguist-detectable -linguist-documentation
-/Build/windows-xp-imports.json linguist-language=JSON linguist-detectable -linguist-documentation
-/Source/client_compatibility.json linguist-language=JSON linguist-detectable -linguist-documentation
-/TradeService/package.json linguist-language=JSON linguist-detectable -linguist-documentation
-/TradeService/pages/public/_routes.json linguist-language=JSON linguist-detectable -linguist-documentation
-/TradeService/**/*.jsonc linguist-language=JSON-with-Comments linguist-detectable -linguist-documentation
 /.github/workflows/*.yml linguist-language=YAML linguist-detectable -linguist-documentation
 
 # Dependency lockfile.
 /TradeService/package-lock.json linguist-generated
+
+# JSON data is omitted from language statistics.
+*.json -linguist-detectable
+*.jsonc -linguist-detectable
