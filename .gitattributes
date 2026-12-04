@@ -8,3 +8,27 @@
 *.command text eol=lf
 *.sh text eol=lf
 *.md text eol=lf
+
+# Source and build configuration (GitHub Linguist).
+*.cpp linguist-language=C++ linguist-detectable -linguist-documentation
+*.h linguist-language=C++ linguist-detectable -linguist-documentation
+/Source/Https/config.h linguist-language=C linguist-detectable -linguist-documentation
+CMakeLists.txt linguist-language=CMake linguist-detectable -linguist-documentation
+*.py linguist-language=Python linguist-detectable -linguist-documentation
+*.ps1 linguist-language=PowerShell linguist-detectable -linguist-documentation
+*.cmd linguist-language=Batchfile linguist-detectable -linguist-documentation
+*.sh linguist-language=Shell linguist-detectable -linguist-documentation
+*.command linguist-language=Shell linguist-detectable -linguist-documentation
+*.js linguist-language=JavaScript linguist-detectable -linguist-documentation
+*.mjs linguist-language=JavaScript linguist-detectable -linguist-documentation
+/TradeService/migrations/*.sql linguist-language=SQL linguist-detectable -linguist-documentation
+/Addons/**/addon.ini linguist-language=INI linguist-detectable -linguist-documentation
+/Build/windows-xp-imports.json linguist-language=JSON linguist-detectable -linguist-documentation
+/Source/client_compatibility.json linguist-language=JSON linguist-detectable -linguist-documentation
+/TradeService/package.json linguist-language=JSON linguist-detectable -linguist-documentation
+/TradeService/pages/public/_routes.json linguist-language=JSON linguist-detectable -linguist-documentation
+/TradeService/**/*.jsonc linguist-language=JSON-with-Comments linguist-detectable -linguist-documentation
+/.github/workflows/*.yml linguist-language=YAML linguist-detectable -linguist-documentation
+
+# Dependency lockfile.
+/TradeService/package-lock.json linguist-generated
