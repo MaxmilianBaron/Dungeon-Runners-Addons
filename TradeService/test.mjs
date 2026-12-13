@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createTestHarness } from "wrangler";
+import pages from "./pages/public/_worker.js";
+import { limiter, sweepExpired } from "./pages/runtime.js";
 
 test("D1 synchronizes listings and protects updates", async (t) => {
     const service = createTestHarness({
@@ -132,4 +134,78 @@ test("D1 synchronizes listings and protects updates", async (t) => {
     assert.equal(openOffer.wanted, "");
     assert.deepEqual(openOffer.item, legacyItem);
     assert.deepEqual((await call("tracked?ids=" + openId))[1], { tracked: [] });
+});
+
+test("Pages keeps the offer contract and enforces D1 limits across requests", async (t) => {
+    const secret = "demo-only-rate-limit-key-for-tests";
+    const service = createTestHarness({
+        workers: [{ configPath: fileURLToPath(new URL("./wrangler.jsonc", import.meta.url)) }],
+    });
+    t.after(() => service.close());
+    await service.listen();
+    const { DB: db } = await service.getWorker().getEnv();
+    for (const file of ["0001_offers.sql", "0002_wanted_options.sql", "0003_pages_runtime.sql"]) {
+        const contents = await readFile(new URL("./migrations/" + file, import.meta.url), "utf8");
+        await db.batch(contents.split(";").filter(sql => sql.trim()).map(sql => db.prepare(sql.trim())));
+    }
+    const deferred = [];
+    const ctx = { waitUntil: promise => deferred.push(promise) };
+    const env = { DB: db, RATE_LIMIT_SECRET: secret, ASSETS: { fetch: () => new Response("asset") } };
+    async function request(path, { method, token, body, ip = "192.0.2.1" } = {}) {
+        return pages.fetch(new Request("https://test.pages.dev" + path, {
+            method, body: body ? JSON.stringify(body) : undefined,
+            headers: {
+                "cf-connecting-ip": ip,
+                ...(token ? { authorization: "Bearer " + token } : {}),
+                ...(body ? { "content-type": "application/json" } : {}),
+            },
+        }), env, ctx);
+    }
+    assert.equal(await (await request("/asset")).text(), "asset");
+    const health = await request("/v1/health");
+    assert.equal(health.headers.get("x-trade-auction-backend"), "pages");
+    assert.deepEqual(await health.json(), { version: 1 });
+
+    const identity = await request("/v1/identity", { method: "POST" });
+    assert.equal(identity.status, 201);
+    const { token } = await identity.json();
+    const id = "c".repeat(32);
+    const owner = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))).toString("hex");
+    const now = Math.floor(Date.now() / 1000);
+    await db.prepare(
+        "INSERT INTO offers (id, owner, character, item, wanted, wanted_definition, updated_at, expires_at) VALUES (?, ?, ?, 'null', ?, ?, ?, ?)"
+    ).bind(id, owner, "DemoRanger", "Old offer", "demo.items.bow", now, now + 3600).run();
+    const mine = await request("/v1/offers?mine=1", { token });
+    assert.equal((await mine.json()).offers[0].id, id);
+    const match = { definition: "demo.items.bow", signature: "b".repeat(64) };
+    const update = await request("/v1/offers/" + id, { method: "PUT", token, body: { revision: 1, wanted: "Demo Bow", match } });
+    assert.deepEqual(await update.json(), { id, revision: 2 });
+    const wanted = await request("/v1/wanted");
+    assert.deepEqual(await wanted.json(), { wanted: [match], next: "" });
+    const close = await request("/v1/offers/" + id, { method: "PUT", token, body: { revision: 2, closed: true } });
+    assert.equal(close.status, 200);
+    await Promise.all(deferred);
+
+    const fixed = 3600;
+    for (const [scope, allowed] of [["identity", 10], ["write", 20]]) {
+        const check = limiter(db, secret, scope, allowed, fixed);
+        const parallel = await Promise.all(Array.from({ length: allowed + 4 }, () => check.limit({ key: "192.0.2.9" })));
+        assert.equal(parallel.filter(result => result.success).length, allowed);
+        assert.equal((await check.limit({ key: "192.0.2.10" })).success, true);
+        assert.equal((await limiter(db, secret, scope, allowed, fixed + 60).limit({ key: "192.0.2.9" })).success, true);
+        assert.equal((await check.limit({ key: "192.0.2.9" })).success, false);
+    }
+    const subjects = await db.prepare("SELECT subject FROM trade_rate_limits").all();
+    assert.ok(subjects.results.every(({ subject }) => /^[0-9a-f]{64}$/.test(subject)));
+
+    const expired = "e".repeat(32);
+    const active = "a".repeat(32);
+    const at = now + 660;
+    const seed = db.prepare("INSERT INTO offers (id, owner, character, item, wanted, updated_at, expires_at) VALUES (?, ?, 'Demo', 'null', '', ?, ?)");
+    await db.batch([seed.bind(expired, owner, now, at - 1), seed.bind(active, owner, now, at + 1)]);
+    const [first, second] = await Promise.all([sweepExpired(db, at), sweepExpired(db, at)]);
+    assert.equal(first[1].meta.changes + second[1].meta.changes, 1);
+    assert.equal(await db.prepare("SELECT id FROM offers WHERE id=?").bind(expired).first(), null);
+    assert.equal((await db.prepare("SELECT id FROM offers WHERE id=?").bind(active).first()).id, active);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS remaining FROM trade_rate_limits").first()).remaining, 0);
 });

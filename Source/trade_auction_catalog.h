@@ -69,6 +69,8 @@ struct CatalogItem {
     const BankCatalogEntry* entry;
     std::string_view rarity;
     std::vector<const TradeRollRecipe*> recipes;
+    std::string searchName;
+    CatalogSection section;
 };
 
 inline const std::vector<CatalogItem>& SortedCatalog() {
@@ -84,7 +86,7 @@ inline const std::vector<CatalogItem>& SortedCatalog() {
                 const std::string_view rarity=recipe->rarity;
                 if (rarity!="Mythic" && rarity!="Unique") continue;
                 const auto grouped=groups.try_emplace(Key{rarity,name,entry.icon,section.group,section.type,entry.slot},sorted.size());
-                if (grouped.second) sorted.push_back({&entry,rarity,{}});
+                if (grouped.second) sorted.push_back({&entry,rarity,{},name,section});
                 auto& variants=sorted[grouped.first->second].recipes;
                 const bool covered=std::any_of(variants.begin(),variants.end(),[recipe](const auto* variant) {
                     return CanonicalDefinition(recipe->item)==CanonicalDefinition(variant->item) && recipe->slots==variant->slots &&
@@ -95,7 +97,7 @@ inline const std::vector<CatalogItem>& SortedCatalog() {
             }
         }
         auto key=[](const CatalogItem& item) {
-            return std::make_tuple(item.rarity,BankLower(item.entry->label),std::string_view(item.entry->key));
+            return std::make_tuple(item.rarity,std::string_view(item.searchName),std::string_view(item.entry->key));
         };
         std::sort(sorted.begin(),sorted.end(),[&](const auto& left,const auto& right) { return key(left)<key(right); });
         return sorted;

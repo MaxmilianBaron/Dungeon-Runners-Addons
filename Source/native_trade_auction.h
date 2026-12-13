@@ -308,11 +308,11 @@ inline bool RolledStats(const NativeReader& reader,uintptr_t image,uintptr_t ite
         if (reader.KindOf(child,image+0x530b90)) {
             const auto kind=NativeBankSort::TradeDefinition(reader,child);
             const auto modifier=reader.Pointer(child+0x5c);
-            uint8_t rank=0,quality=0;
+            uint8_t rank=0,modifierQuality=0;
             uint32_t value=0;
-            if (!Definition(kind) || !modifier || !reader.Read(modifier+0x73,quality) ||
+            if (!Definition(kind) || !modifier || !reader.Read(modifier+0x73,modifierQuality) ||
                 !reader.Read(child+0x74,rank) || !reader.Read(child+0x78,value)) return false;
-            modifiers.push_back(kind+":"+std::to_string(quality)+":"+std::to_string(rank)+":"+std::to_string(value));
+            modifiers.push_back(kind+":"+std::to_string(modifierQuality)+":"+std::to_string(rank)+":"+std::to_string(value));
         } else if (reader.KindOf(child,image+0x530b80)) {
             std::string nested;
             if (!RolledStats(reader,image,child,nested,depth+1)) return false;

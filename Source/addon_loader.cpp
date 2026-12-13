@@ -64,7 +64,10 @@ static BOOL CALLBACK InitializeLoader() {
         const DWORD attributes = GetFileAttributesW(path);
         if (attributes != INVALID_FILE_ATTRIBUTES) {
             if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) wrapperError = ERROR_BAD_PATHNAME;
-            else if (!(chained = BindGraphics(path, true))) wrapperError = GetLastError();
+            else {
+                chained = BindGraphics(path, true);
+                if (!chained) wrapperError = GetLastError();
+            }
         } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
             wrapperError = GetLastError();
         }

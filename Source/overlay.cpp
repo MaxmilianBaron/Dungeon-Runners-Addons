@@ -118,7 +118,8 @@ static LoadoutNameInput tradeSearch;
 static TradeCatalogPage tradeCatalogPage=TradeCatalogPage::Groups;
 static TradeAuction::CatalogGroup tradeCatalogGroup=TradeAuction::CatalogGroup::All;
 static TradeAuction::CatalogType tradeCatalogType=TradeAuction::CatalogType::All;
-static std::vector<TradeAuction::CatalogItem> tradeCatalog;
+// Results point into the immutable, process-lifetime SortedCatalog.
+static std::vector<const TradeAuction::CatalogItem*> tradeCatalog;
 static std::vector<const TradeRollRecipe*> tradeRecipes;
 static std::array<unsigned,6> tradeRolls{};
 static size_t tradeRecipeIndex=0,tradeRollSlot=0,tradeRollPage=0;

@@ -506,7 +506,7 @@ static void DrawTradeWindow(uint64_t now) {
                 for (size_t i=1;i<std::size(TradeAuction::GroupNames);++i) {
                     Ui::PushID(static_cast<int>(i));
                     const float rowIndex=static_cast<float>((i-1)/2);
-                    const float x=i+1==std::size(TradeAuction::GroupNames) && i%2 ? 147 : (i%2 ? 24 : 270);
+                    const float x=i+1==std::size(TradeAuction::GroupNames) && i%2 ? 147.f : (i%2 ? 24.f : 270.f);
                     if (button("group",TradeAuction::GroupNames[i],x,134+rowIndex*42,232)) {
                         tradeCatalogGroup=static_cast<Group>(i);
                         tradeCatalogPage=TradeCatalogPage::Types;
@@ -526,7 +526,7 @@ static void DrawTradeWindow(uint64_t now) {
                 static const auto types=[] {
                     std::array<std::array<bool,std::size(TradeAuction::TypeNames)>,std::size(TradeAuction::GroupNames)> available{};
                     for (const auto& item:TradeAuction::SortedCatalog()) {
-                        const auto section=TradeAuction::Section(*item.entry);
+                        const auto section=item.section;
                         available[static_cast<size_t>(section.group)][static_cast<size_t>(section.type)]=true;
                     }
                     return available;
@@ -538,7 +538,7 @@ static void DrawTradeWindow(uint64_t now) {
                     if (i && !types[group][i]) continue;
                     Ui::PushID(static_cast<int>(i));
                     const float rowIndex=static_cast<float>(shown/2);
-                    const float x=shown+1==count && count%2 ? 147 : (shown%2 ? 270 : 24);
+                    const float x=shown+1==count && count%2 ? 147.f : (shown%2 ? 270.f : 24.f);
                     if (button("type",TradeAuction::TypeNames[i],x,134+rowIndex*42,232))
                         TradeCatalogItems(static_cast<Type>(i),false);
                     Ui::PopID();
@@ -552,10 +552,10 @@ static void DrawTradeWindow(uint64_t now) {
                     tradeChoicePage=0;
                     tradeCatalog.clear();
                     for (const auto& item:TradeAuction::SortedCatalog()) {
-                        const auto section=TradeAuction::Section(*item.entry);
+                        const auto section=item.section;
                         if (tradeCatalogGroup!=Group::All && section.group!=tradeCatalogGroup) continue;
                         if (tradeCatalogType!=Type::All && section.type!=tradeCatalogType) continue;
-                        if (BankLower(item.entry->label).find(filter)!=std::string::npos) tradeCatalog.push_back(item);
+                        if (item.searchName.find(filter)!=std::string::npos) tradeCatalog.push_back(&item);
                     }
                 }
                 const auto path=std::string(TradeAuction::GroupNames[group])+
@@ -593,7 +593,7 @@ static void DrawTradeWindow(uint64_t now) {
                 if (tradeCatalog.empty()) centered("No matching items.",263,171);
                 else pages(tradeChoicePage+1,TradeAuction::PageCount(tradeCatalog.size(),5),270);
                 for (size_t i=start;i<end;++i) {
-                    const auto& item=tradeCatalog[i];
+                    const auto& item=*tradeCatalog[i];
                     Ui::PushID(static_cast<int>(i));
                     const float top=159+57*static_cast<float>(i-start);
                     if (row(item.entry->label,std::string(item.rarity)+"  ·  Tier: Any",item.entry->key,top)) {

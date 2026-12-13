@@ -13,18 +13,8 @@ npm run dev
 
 ## Deployment
 
-Use Wrangler with the Cloudflare account that will host the service. Create a D1 database with `npx wrangler d1 create dungeon-runners-trade-auction`. Copy `wrangler.jsonc` to `wrangler.production.jsonc` and set `database_id` to the new database ID.
+Use the existing Pages project for the published API. Bind the existing Trade Auction D1 database as DB and apply its migrations before deploying. Use a temporary deployment copy and set its database ID in `pages/wrangler.jsonc`. Configure the Pages `RATE_LIMIT_SECRET` secret. Use a separate database and secret for previews.
 
-```sh
-npx wrangler d1 migrations apply DB --remote --config wrangler.production.jsonc
-npx wrangler deploy --config wrangler.production.jsonc
-```
+Deploy `pages/public` in advanced mode on the production branch. Check `GET /v1/health` at the Pages hostname in `Source/https_client.h`. The response header `X-Trade-Auction-Backend` identifies the Pages runtime. Check the offer and wanted endpoints before removing an earlier deployment.
 
-Deploy the Pages project with its service binding to the Trade Auction Worker.
-
-```sh
-cd pages
-npx wrangler pages deploy ./public --force --project-name dungeon-runners-trade-auction --branch main
-```
-
-Check `GET /v1/health` on the Pages hostname in `Source/https_client.h`. The release manifest includes the rebuilt runtime and `Addons/TradeAuction/addon.ini`.
+The Pages API uses the shared routes in `worker.js`. D1 enforces identity and write limits across instances. Expired offers are excluded immediately and removed in bounded batches during normal use.
