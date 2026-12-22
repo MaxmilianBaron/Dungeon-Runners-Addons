@@ -107,22 +107,33 @@ def read_manifest(stream):
 def archive_index(archive, *, max_files=MAX_FILES, max_bytes=MAX_BYTES):
     index, keys = {}, set()
     total = 0
+    directories, parents = set(), set()
     members = archive.infolist()
     if len(members) > max_files:
         raise PackageError("ZIP contains too many entries.")
     for info in members:
         mode = (info.external_attr >> 16) & 0o170000
-        if (info.is_dir() or mode not in (0, stat.S_IFREG) or info.flag_bits & 1
-                or info.external_attr & 0x410 or info.orig_filename != info.filename):
-            raise PackageError(f"Expected a plain ZIP file entry: {info.orig_filename!r}")
-        key = path_key(info.filename)
+        directory = info.is_dir()
+        expected_mode = stat.S_IFDIR if directory else stat.S_IFREG
+        if (mode not in (0, expected_mode) or info.flag_bits & 1
+                or info.external_attr & 0x400 or info.orig_filename != info.filename
+                or (not directory and info.external_attr & 0x10)
+                or (directory and info.file_size)):
+            raise PackageError(f"Invalid ZIP entry: {info.orig_filename!r}")
+        key = path_key(info.filename[:-1] if directory else info.filename)
         if key in keys:
             raise PackageError(f"Duplicate ZIP path: {info.filename}")
+        keys.add(key)
+        if directory:
+            directories.add(key)
+            continue
+        parents.update(key[:i] for i, char in enumerate(key) if char == "/")
         total += info.file_size
         if total > max_bytes:
             raise PackageError("ZIP contents exceed the uncompressed size limit.")
-        keys.add(key)
         index[info.filename] = info
+    if directories - parents or (keys - directories) & parents:
+        raise PackageError("Unexpected ZIP directory or file/directory conflict.")
     return index
 
 

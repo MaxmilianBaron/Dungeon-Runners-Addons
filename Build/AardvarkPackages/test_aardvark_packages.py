@@ -36,6 +36,23 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(PackageError):
             require_same_payload(package, manifest(data + b" changed"))
 
+    def test_nested_zip_directories(self):
+        path = "app/images/icons/data.bin"
+        for folder in ("app/images/", "../", "app//", "app/NUL/", "other/"):
+            with self.subTest(folder=folder):
+                archive = io.BytesIO()
+                with zipfile.ZipFile(archive, "w") as output:
+                    output.writestr("app/", b"")
+                    output.writestr(folder, b"")
+                    output.writestr(path, b"data")
+                with zipfile.ZipFile(archive) as installer:
+                    package = manifest(b"data", path)
+                    if folder == "app/images/":
+                        self.assertEqual(1, verify_archive(installer, package))
+                    else:
+                        with self.assertRaises(PackageError):
+                            verify_archive(installer, package)
+
     def test_duplicate_paths_and_unsafe_names(self):
         with self.assertRaises(PackageError):
             manifest(b"", "../data.bin")
