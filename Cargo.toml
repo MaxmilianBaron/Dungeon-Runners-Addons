@@ -1,0 +1,38 @@
+[package]
+name = "addon-tools"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "addon-tools"
+rust-version = "1.89"
+
+[lib]
+path = "Build/lib.rs"
+
+[[bin]]
+name = "addon-setup"
+path = "Installer/main.rs"
+
+[[bin]]
+name = "addon-tools"
+path = "Build/main.rs"
+
+[[bin]]
+name = "aardvark-packages"
+path = "Build/aardvark_packages.rs"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+indexmap = "2"
+regex = "1"
+rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
+serde = "1.0.230"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-casefold = "0.2.0"
+zip = { version = "4.6", default-features = false, features = ["deflate", "bzip2", "lzma"] }
+
+
+tempfile = "3.27.0"

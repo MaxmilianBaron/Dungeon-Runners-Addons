@@ -23,47 +23,12 @@ struct CatalogSection {
     CatalogType type;
 };
 
-inline CatalogSection Section(const BankCatalogEntry& entry) {
-    using Group=CatalogGroup;
-    using Type=CatalogType;
-    constexpr Group roles[]={Group::Fighter,Group::Ranger,Group::Mage,Group::Other};
-    switch (entry.category) {
-    case 0:
-        if (std::strcmp(entry.kind,"0-scroll")==0) return {Group::Other,Type::Scrolls};
-        if (std::strcmp(entry.kind,"1-potion")==0) return {Group::Other,Type::Potions};
-        return {Group::Other,Type::QuestItems};
-    case 1: return {Group::Jewelry,Type::Rings};
-    case 2: return {Group::Jewelry,Type::Amulets};
-    case 3:
-    case 4: {
-        if (std::strcmp(entry.kind,"shield")==0) return {roles[entry.role<3 ? entry.role : 0],Type::Shields};
-        struct Weapon {
-            const char* kind;
-            CatalogSection section;
-        };
-        constexpr Weapon types[]={
-            {"1hgun",{Group::Ranger,Type::Pistols}},{"1hcrossbow",{Group::Ranger,Type::Crossbows}},
-            {"2hcrossbow",{Group::Ranger,Type::Crossbows}},
-            {"2hgun",{Group::Ranger,Type::Shotguns}},{"2hcannon",{Group::Ranger,Type::Cannons}},
-            {"1hstaff",{Group::Mage,Type::Wands}},{"2hstaff",{Group::Mage,Type::Staves}}
-        };
-        for (const auto& weapon:types) if (std::strcmp(entry.kind,weapon.kind)==0) return weapon.section;
-        return {Group::Fighter,entry.category==3 ? Type::OneHanded : Type::TwoHanded};
-    }
-    case 5: {
-        constexpr Type slots[]={Type::Helmets,Type::BodyArmor,Type::Shoulders,Type::Gloves,Type::Boots};
-        const auto slot=BankEquipmentOrder(entry.slot);
-        if (slot<std::size(slots)) return {roles[std::min<unsigned>(entry.role,3)],slots[slot]};
-        break;
-    }
-    }
-    return {Group::Other,Type::Other};
-}
-
-inline const TradeRollRecipe* FirstRecipe(const char* item) {
-    return std::lower_bound(std::begin(TradeRollRecipes),std::end(TradeRollRecipes),item,
-        [](const TradeRollRecipe& recipe,const char* key){return std::strcmp(recipe.item,key)<0;});
-}
+struct SearchRow {
+    unsigned item, first, count;
+    const char* name;
+    CatalogSection section;
+};
+#include "trade_search.generated.h"
 
 struct CatalogItem {
     const BankCatalogEntry* entry;
@@ -76,30 +41,16 @@ struct CatalogItem {
 inline const std::vector<CatalogItem>& SortedCatalog() {
     static const auto entries=[] {
         std::vector<CatalogItem> sorted;
-        using Key=std::tuple<std::string_view,std::string,std::string_view,CatalogGroup,CatalogType,unsigned>;
-        std::map<Key,size_t> groups;
-        for (const auto& entry:BankItemCatalog) {
-            if (!*entry.label || !*entry.icon) continue;
-            const auto section=Section(entry);
-            const auto name=BankLower(entry.label);
-            for (auto recipe=FirstRecipe(entry.key);recipe!=std::end(TradeRollRecipes) && std::strcmp(recipe->item,entry.key)==0;++recipe) {
-                const std::string_view rarity=recipe->rarity;
-                if (rarity!="Mythic" && rarity!="Unique") continue;
-                const auto grouped=groups.try_emplace(Key{rarity,name,entry.icon,section.group,section.type,entry.slot},sorted.size());
-                if (grouped.second) sorted.push_back({&entry,rarity,{},name,section});
-                auto& variants=sorted[grouped.first->second].recipes;
-                const bool covered=std::any_of(variants.begin(),variants.end(),[recipe](const auto* variant) {
-                    return CanonicalDefinition(recipe->item)==CanonicalDefinition(variant->item) && recipe->slots==variant->slots &&
-                        recipe->fixedSet==variant->fixedSet && recipe->exact==variant->exact &&
-                        recipe->low>=variant->low && recipe->high<=variant->high;
-                });
-                if (!covered) variants.push_back(recipe);
-            }
+        sorted.reserve(std::size(SearchRows));
+        for (const auto& row : SearchRows) {
+            const auto first = CatalogRecipeIds + row.first;
+            const auto& recipe = TradeRollRecipes[*first];
+            sorted.push_back({&BankItemCatalog[row.item], recipe.rarity, {}, row.name, row.section});
+            auto& variants = sorted.back().recipes;
+            variants.reserve(row.count);
+            for (unsigned i = 0; i < row.count; ++i)
+                variants.push_back(&TradeRollRecipes[first[i]]);
         }
-        auto key=[](const CatalogItem& item) {
-            return std::make_tuple(item.rarity,std::string_view(item.searchName),std::string_view(item.entry->key));
-        };
-        std::sort(sorted.begin(),sorted.end(),[&](const auto& left,const auto& right) { return key(left)<key(right); });
         return sorted;
     }();
     return entries;

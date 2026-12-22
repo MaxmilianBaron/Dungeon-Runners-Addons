@@ -20,11 +20,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
-      - run: python -m unittest discover -s Build/AardvarkPackages -v
-      - run: python Build/test_unix_installation_recovery.py "$RUNNER_TEMP"
+      - name: Fetch pinned compatibility inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download V8.4.30 --repo MaxmilianBaron/Dungeon-Runners-Addons --pattern "*.zip" --pattern "ui-resources-legacy.json" --dir .build/v8430/assets
+      - run: cargo test --locked
       - run: npm ci --no-fund
         working-directory: TradeService
       - run: npm test
@@ -37,7 +37,11 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-      - run: python3 Build/test_unix_installation_recovery.py "$RUNNER_TEMP"
+      - name: Fetch pinned compatibility inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download V8.4.30 --repo MaxmilianBaron/Dungeon-Runners-Addons --pattern "*.zip" --pattern "ui-resources-legacy.json" --dir .build/v8430/assets
+      - run: cargo test --locked recovery_tests
 
   windows-contracts:
     runs-on: windows-2022
@@ -46,9 +50,15 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-      - name: Standalone installation recovery
-        shell: powershell
-        run: ./Build/Test-InstallationRecovery.ps1 -TemporaryParent "$env:RUNNER_TEMP"
+      - name: Fetch pinned compatibility inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download V8.4.30 --repo MaxmilianBaron/Dungeon-Runners-Addons --pattern "*.zip" --pattern "ui-resources-legacy.json" --dir .build/v8430/assets
+      - run: cargo test --locked
+      - name: Windows PowerShell compatibility
+        env:
+          ADDON_TEST_PS5: '1'
+        run: cargo test --locked --bin addon-tools recovery_tests::windows_installer -- --exact
       - name: Input contract
         shell: pwsh
         run: |

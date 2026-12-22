@@ -1,0 +1,56 @@
+[
+  {
+    "kind": 2,
+    "name": "InGameUI4",
+    "label": "Button",
+    "sha256": "c3034c5692b964db5fbcc39567af308ce81ad433a1bc91a0a87e619026d98e97"
+  },
+  {
+    "kind": 2,
+    "name": "NewUI",
+    "label": "Frame",
+    "sha256": "d7dd1c8fb8178de3584e3311e4237b1520719e20b76f7edc10c2def0382d491f"
+  },
+  {
+    "kind": 2,
+    "name": "Font_Outline",
+    "label": "Font",
+    "sha256": "f035e63c54b85ea184b4fd2e38acd28ac1e3583084a3e407293b15190c0c3a70"
+  },
+  {
+    "kind": 17,
+    "name": "fonts\\Font_Outline_Metrics",
+    "label": "Metrics",
+    "sha256": "d5c875a1268af8bc09a702418d5ca8b5a5b8b14b4dfcf528c9ba8ae53a148194"
+  },
+  {
+    "kind": 9,
+    "name": "InGameMenu",
+    "label": "Menu",
+    "sha256": "f110359f162eef5113ccc41cbae51dd60ca964e382fc27d05673140c62cab247"
+  },
+  {
+    "kind": 9,
+    "name": "Options",
+    "label": "Options",
+    "sha256": "971d3a4448cad401c636d8a864677783fccc48d6a8fd4363934dd2db61f4c63c"
+  },
+  {
+    "kind": 3,
+    "name": "sylfaen",
+    "label": "Sylfaen",
+    "sha256": "992a6f0d72549748478d38feb993c14cdf451e51e5d278fcceb0bdb115e72d38"
+  },
+  {
+    "kind": 2,
+    "name": "mapicon_wishingwell",
+    "label": "Well",
+    "sha256": "0ce6b1c4cc674f4120d729dd0e2f9b5c74dbd816377a29d4a0fcf1b9c427471e"
+  },
+  {
+    "kind": 2,
+    "name": "Mystery_Wishing_Well_Icon",
+    "label": "WellReady",
+    "sha256": "02b56ee6529d0a7d2514bbe6f6beae7c2ceb20ea3d6cf0a4aded0bd677f424b3"
+  }
+]

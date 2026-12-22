@@ -1,0 +1,28 @@
+{
+  "skills.generic.firering": {
+    "ProjectileEffect": "hit",
+    "FireModifierEffect": "DoT"
+  },
+  "skills.generic.icetargetedburst": {
+    "ProjectileEffect": "hit",
+    "IceModifierEffect": "DoT"
+  },
+  "skills.generic.iceshot": {
+    "ProjectileEffect.DamageEffect": "hit",
+    "ProjectileEffect.*4": "splash"
+  },
+  "skills.generic.firecurseshot": {
+    "FireDamageEffect": "hit",
+    "FireShotObject": "aura"
+  },
+  "skills.generic.poisontrail": {
+    "ProjectileEffect": "hit",
+    "DoTModifierEffect": "DoT",
+    "SelfDoTModifierEffect": "self"
+  },
+  "skills.generic.firetrail": {
+    "ProjectileEffect": "hit",
+    "DoTModifierEffect": "DoT",
+    "SelfDoTModifierEffect": "self"
+  }
+}

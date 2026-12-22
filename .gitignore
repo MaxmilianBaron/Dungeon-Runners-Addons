@@ -32,3 +32,6 @@ settings.ini.pending
 /Building.md
 /CONTRIBUTING.md
 Addons/TradeAuction/watchlist.json*
+
+/target/
+/.wrangler/

@@ -10,51 +10,49 @@
 
 </div>
 
-**[Dungeon Runners Launcher](https://github.com/MaxmilianBaron/Dungeon-Runners-Launcher)** — Game installation and individual addon management.
+Use the [Dungeon Runners Launcher](https://github.com/MaxmilianBaron/Dungeon-Runners-Launcher) to install or update individual addons on Windows, macOS, Linux, Steam Deck and Android. Close the game first. In game, open **Esc → Addons**.
 
-**Install** — Close the game → extract the installer ZIP → run the file below → select the folder containing `DungeonRunners.exe`.
+## Standalone installation
 
-`Windows`: `Install.cmd` · `Mac`: `Install.command` · `Linux`: `sh Install.sh`
+Extract the [latest installer ZIP](https://github.com/MaxmilianBaron/Dungeon-Runners-Addons/releases/latest), run the installer and select the folder containing `DungeonRunners.exe`. Run updates from the game's `Addons` folder. Settings and history are preserved.
 
-**Update** — For existing installations. Close the game → run the included `Update` file in the game's `Addons` folder. Updates installed addons and adds new ones, preserving settings and history.
-
-**Graphics compatibility (Windows ARM64)** — The launcher offers `Graphics` → `Auto`, `dgVoodoo` or `Standard`. Other Windows PCs use Standard automatically and do not show this menu. Addons and existing graphics settings are preserved.
-
-**Settings** — `ESC` → `Addons`
-
-- **Damage Meter** — DPS, damage, melee and ranged accuracy, skills and combat history.
-- **Hide Gold Labels** — Hides gold labels without affecting pickup.
-- **Cooldown Timers** — Skill, buff and curse timers.
-- **Nameplates** — Player and pet health, mana and names.
-- **Better Character Sheet** — Critical, movement and resistance statistics.
-- **Mythic Drop Sounds** — Mythic loot sound and chat alerts. Includes a boss chest tracker with local Info alerts for the golden Boss Treasure Chest loaded by the game. Ratsputin is checked in his Loot Room.
-- **Wishing Well Tracker** — Well cooldown and reminders.
-- **Moveeverything** — Move and resize interface elements.
-- **Cursor Circle** — Adjustable combat cursor highlight.
-- **Loadouts & Sorting** — Gear and hotbar saves; Inventory and selected bank page sorting.
-- **Trade Auction** — Turn on in Enhanced Settings and open below the gold total in Inventory. List tradable items or post a request for a catalog item with supported stat and bonus combinations. Track an offer with an exact wanted item for Info alerts.
-- **Sally & Sam Finder** — Shows loaded Sally and Sam variants on the minimap and map. On by default in Enhanced Settings.
-- **Leaderboard** — Official PvE rankings and PvP Rating; all time or this week.
-- **Controller** — Xbox/XInput and PS5 DualSense movement, combat and menus, with Xbox or PlayStation button labels. Steam Deck uses the Steam Input Gamepad template.
-- **Enhanced Settings** — Camera, attack controls, low-HP warning and optional local chat timestamps in `[HH:mm]` format. Mythic Collection adds a Collection Log to Quest Log and tracks Mythic gear from equipment, inventory and opened banks across accounts and characters on this PC.
+| Platform | Install | Update |
+| --- | --- | --- |
+| Windows | `Install.cmd` | `Update.cmd` |
+| macOS 10.15+ | `Install.command` | `Update.command` |
+| Linux · Python 3.8+ | `sh Install.sh` | `sh Update.sh` |
 
 <details>
-<summary>Mac / Linux setup</summary>
+<summary>Wine, CrossOver and Steam Deck</summary>
 
-**Mac** — `macOS 10.15+`, with the game already working through [CrossOver](https://www.codeweavers.com/crossover) or [Wine](https://www.winehq.org/). Keep using your existing game launcher.
-
-**Linux** — `Python 3.8+`. Run `sh Install.sh` from a terminal in the extracted installer folder, without `sudo`.
-
-**Update** — In the game's `Addons` folder, open `Update.command` on Mac or run `sh Update.sh` on Linux. If missing, run the installer again.
-
-**Addons not showing?** — Open the game's Wine/CrossOver configuration → `Libraries` → set `d3d9` to `Native then Builtin`. In launchers with environment settings, add `d3d9=n,b` to `WINEDLLOVERRIDES`, preserving existing overrides.
+On macOS, first set up the game in [CrossOver](https://www.codeweavers.com/crossover) or [Wine](https://www.winehq.org/). On Linux, run the scripts without `sudo`. If addons are missing, set `d3d9` to **Native then Builtin** or append `d3d9=n,b` to `WINEDLLOVERRIDES`. On Steam Deck, select the Steam Input Gamepad template.
 
 </details>
+
+## Addons
+
+| Area | Features |
+| --- | --- |
+| Combat | **Damage Meter** tracks DPS, accuracy and skill history. **Cooldown Timers** shows skill, buff and curse durations. |
+| Characters | **Nameplates** displays player and pet vitals. **Better Character Sheet** adds critical, movement and resistance stats. |
+| Loot | **Mythic Drop Sounds** alerts on drops and boss chests. **Mythic Collection** tracks gear in the Quest Log. **Hide Gold Labels** keeps pickup enabled. |
+| Exploration | **Wishing Well Tracker** shows cooldowns. **Sally & Sam Finder** marks locations on both maps. |
+| Inventory | **Loadouts & Sorting** saves gear and hotbars and sorts inventory or the selected bank page. |
+| Community | **Trade Auction** lists offers and item requests. **Leaderboard** shows weekly and all-time PvE and PvP rankings. |
+| Controls | **Controller** supports XInput and DualSense. **Cursor Circle** highlights the pointer. **Moveeverything** moves and resizes UI elements. |
+| Preferences | **Enhanced Settings** controls the camera, attacks, low-HP alerts, chat timestamps and optional features. |
+
+## Architecture
+
+- [Source](Source/) — x86 C++ runtime, `d3d9.dll` loader and `Addons.dll`.
+- [Build](Build/) — Rust build tools, resource generation and package validation.
+- [Installer](Installer/) — Rust installation, updates and transaction recovery.
+- [TradeService](TradeService/) — Trade Auction API and database migrations.
 
 ---
 
 <div align="center">
 
-[![Dungeon Runners Community — Discord](https://img.shields.io/badge/Dungeon_Runners_Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/RFpRET5ry)
+[![Dungeon Runners Community â€” Discord](https://img.shields.io/badge/Dungeon_Runners_Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/RFpRET5ry)
 
 </div>

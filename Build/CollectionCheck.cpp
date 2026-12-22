@@ -37,8 +37,10 @@ int main(int argc, char** argv) {
     const auto& catalog = TradeAuction::SortedCatalog();
     check(!catalog.empty());
     for (const auto& item : catalog) {
-        const auto section = TradeAuction::Section(*item.entry);
-        check(item.section.group==section.group && item.section.type==section.type);
+        check(!item.recipes.empty());
+        check(static_cast<unsigned>(item.section.group)<std::size(TradeAuction::GroupNames));
+        check(static_cast<unsigned>(item.section.type)<std::size(TradeAuction::TypeNames));
+        for (const auto* recipe : item.recipes) check(item.rarity==recipe->rarity);
         check(item.searchName==BankLower(item.entry->label));
     }
     check(fs::remove(path) && fs::remove(lock) && fs::remove(test));
