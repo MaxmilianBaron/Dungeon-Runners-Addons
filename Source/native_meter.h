@@ -1,4 +1,5 @@
 #pragma once
+#include "rules.h"
 #include "overlay_protocol.h"
 #include <algorithm>
 #include <array>
@@ -36,16 +37,7 @@ struct MeterHit {
 
 class NativeMeter {
     static void AddCritical(CriticalHits& c,const MeterHit& hit) {
-        if (!hit.criticalKnown) return;
-        ++c.known;
-        if (hit.damageClass == 4) { ++c.reflectedHits; return; }
-        if (hit.criticalSource == 1) ++c.weaponHits;
-        else if (hit.criticalSource == 2) ++c.magicHits;
-        else ++c.otherHits;
-        if (!hit.critical) return;
-        ++c.total;
-        if (hit.criticalSource == 1) ++c.weapon;
-        else if (hit.criticalSource == 2) ++c.magic;
+        if (hit.criticalKnown) dr_critical(&c,hit.criticalSource,hit.damageClass==4,hit.critical);
     }
     struct Count {
         uint64_t amount = 0;
@@ -57,12 +49,7 @@ class NativeMeter {
             if (hits != UINT32_MAX) {
                 ++hits; AddCritical(critical,hit);
                 if (hit.criticalKnown) {
-                    auto& stats = hit.critical && hit.damageClass != 4 ? values.critical : values.normal;
-                    const auto damage = static_cast<uint32_t>(hit.amount);
-                    if (!stats.hits || damage < stats.lowest) stats.lowest = damage;
-                    if (damage > stats.highest) stats.highest = damage;
-                    stats.amount += damage;
-                    ++stats.hits;
+                    dr_record_hit(&values,static_cast<uint32_t>(hit.amount),hit.critical,hit.damageClass==4);
                 }
             }
         }

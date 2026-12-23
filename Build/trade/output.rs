@@ -167,6 +167,7 @@ pub(super) fn emit(
         .find(|c| key(&c.base) == pool)
         .context("Shield mapping")?;
     let weight = raw(&props(nodes, mapping, false)["value"])?;
+    let mut ratings = std::collections::BTreeMap::new();
     for (e, attrs) in &t.blocks {
         let values = levels
             .iter()
@@ -178,10 +179,26 @@ pub(super) fn emit(
             })
             .collect::<Result<Vec<_>>>()?;
         writeln!(s, "    {{{},{{{}}}}},", json!(e), csv(&values))?;
+        ratings.insert(e.as_str(), values);
+    }
+    s.push_str("};\nstruct TradeRuleRange { unsigned low, high; };\nstruct TradeRuleRoll { TradeRuleRange range; int block[3]; };\n");
+    for (name, start) in [("Unique", 0), ("Mythic", 3)] {
+        writeln!(s, "inline constexpr TradeRuleRoll Trade{name}Rules[] = {{")?;
+        for (_, options) in &t.groups {
+            for (_, lo, hi, effect) in options {
+                let blocks = effect
+                    .as_deref()
+                    .and_then(|e| ratings.get(e))
+                    .map(|v| csv(&v[start..start + 3]))
+                    .unwrap_or_else(|| "0,0,0".into());
+                writeln!(s, "    {{{{{lo},{hi}}},{{{blocks}}}}},")?;
+            }
+        }
+        s.push_str("};\n");
     }
     writeln!(
         s,
-        "}};\ninline constexpr int TradeUniqueLevelDelta={a}, TradeMythicLevelDelta={b};"
+        "inline constexpr int TradeUniqueLevelDelta={a}, TradeMythicLevelDelta={b};"
     )?;
     write_file(out, "trade_variants.generated.h", s)?;
     let groups = t.groups.iter().collect::<Vec<_>>();

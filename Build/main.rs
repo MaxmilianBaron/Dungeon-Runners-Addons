@@ -6,6 +6,9 @@ mod definitions;
 mod icons;
 mod imports;
 mod merchants;
+#[cfg(test)]
+#[path = "../Source/rules.rs"]
+mod rules;
 mod trade;
 mod windows;
 use anyhow::{bail, Result};

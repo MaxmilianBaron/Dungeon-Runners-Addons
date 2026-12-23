@@ -1,4 +1,5 @@
 #pragma once
+#include "rules.h"
 #include <cstdint>
 #include <istream>
 #include <ostream>
@@ -7,7 +8,7 @@ struct LowHpSettings {
     bool enabled = false;
     unsigned threshold = 30;
     unsigned intensity = 45;
-    bool Valid() const { return threshold >= 1 && threshold <= 99 && intensity >= 10 && intensity <= 90 && intensity % 5 == 0; }
+    bool Valid() const { return dr_health(threshold,intensity); }
     bool Load(std::istream& input) {
         unsigned on = 0, limit = 0, opacity = 0;
         if (!(input >> on >> limit >> opacity) || on > 1) return false;

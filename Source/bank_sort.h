@@ -1,4 +1,5 @@
 #pragma once
+#include "rules.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -85,12 +86,9 @@ public:
         return result;
     }
     bool Fits(const BankItem& item,BankPosition p,int ignore = -1) const {
-        if (!Inside(item,p)) return false;
-        for (unsigned y = 0; y < item.height; ++y) for (unsigned x = 0; x < item.width; ++x) {
-            const int i = cells[p.page][(p.y + y) * pages[p.page].width + p.x + x];
-            if (i != -1 && i != ignore) return false;
-        }
-        return true;
+        if (p.page < 0 || p.page >= static_cast<int>(pages.size())) return false;
+        const auto& page = pages[p.page];
+        return dr_fits(cells[p.page].data(),page.width,page.height,p.x,p.y,item.width,item.height,ignore);
     }
     void Fill(const BankItem& item,BankPosition p,int value) {
         for (unsigned y = 0; y < item.height; ++y) for (unsigned x = 0; x < item.width; ++x) cells[p.page][(p.y + y) * pages[p.page].width + p.x + x] = value;
@@ -124,12 +122,7 @@ inline bool ApplyBankStep(BankLayout& layout,const BankStep& step) {
     return true;
 }
 inline unsigned BankCategory(unsigned slot) {
-    if (slot == 3 || slot == 4) return 1;
-    if (slot == 1) return 2;
-    if (slot == 11) return 3;
-    if (slot == 10) return 4;
-    if (slot == 2 || slot == 5 || slot == 6 || slot == 7 || slot == 8) return 5;
-    return 6;
+    return dr_bank_category(slot);
 }
 inline std::string BankLower(std::string key) {
     for (auto& c : key) {
@@ -192,14 +185,7 @@ struct BankPlan {
     BankLayout result;
 };
 inline unsigned BankEquipmentOrder(unsigned slot) {
-    switch (slot) {
-        case 5: return 0;
-        case 6: return 1;
-        case 8: return 2;
-        case 2: return 3;
-        case 7: return 4;
-        default: return slot + 5;
-    }
+    return dr_equipment_order(slot);
 }
 struct BankBlock {
     struct Member { int item, x, y; };
@@ -225,19 +211,15 @@ inline std::vector<BankBlock> BankBlocks(const BankLayout& source,const std::vec
         for (const auto& slot : slots) copies = std::max(copies,slot.size());
         for (size_t copy = 0; copy < copies; ++copy) {
             BankBlock block; block.category = 5; block.role = role;
-            unsigned left = 0, right = 0, leftHeight = 0, rightHeight = 0;
-            for (unsigned slot = 0; slot < slots.size(); ++slot) if (copy < slots[slot].size()) {
-                const auto& item = source.items[slots[slot][copy]];
-                if (slot < 2) left = std::max(left,item.width);
-                else right = std::max(right,item.width);
+            ArmorPiece pieces[5]{};
+            for (unsigned slot=0;slot<slots.size();++slot) if (copy<slots[slot].size()) {
+                const auto& item=source.items[slots[slot][copy]];
+                pieces[slot]={item.width,item.height,0,0};
             }
-            for (unsigned slot = 0; slot < slots.size(); ++slot) if (copy < slots[slot].size()) {
-                const int i = slots[slot][copy];
-                auto& height = slot < 2 ? leftHeight : rightHeight;
-                block.members.push_back({i,slot < 2 ? 0 : static_cast<int>(left),static_cast<int>(height)});
-                height += source.items[i].height;
+            dr_armor_layout(pieces,&block.width,&block.height);
+            for (unsigned slot=0;slot<slots.size();++slot) if (copy<slots[slot].size()) {
+                block.members.push_back({slots[slot][copy],int(pieces[slot].x),int(pieces[slot].y)});
             }
-            block.width = left + right; block.height = std::max(leftHeight,rightHeight);
             blocks.push_back(std::move(block));
         }
     }
@@ -578,151 +560,54 @@ inline bool BankSingleLaneTarget(const BankLayout& source,const std::vector<int>
     for (size_t n=0;n<order.size();++n) {target.items[order[n]].position=sorted.items[n].position;target.items[order[n]].position.page=page;}
     return true;
 }
+namespace BankMovement {
+struct Item { BankPosition from, goal; BankShape size; };
+struct Move { unsigned index; BankPosition from, to; };
+static_assert(sizeof(Item)==32 && sizeof(Move)==28 && sizeof(unsigned)==4);
+extern "C" size_t dr_bank_bytes();
+extern "C" int dr_bank_plan(void*,const BankShape*,size_t,Item*,size_t,const unsigned*,size_t,Move*);
+}
 inline BankPlan BankPlanMoves(const BankLayout& source,const BankLayout& target,const std::vector<int>& order) {
     BankPlan plan;
-    BankGrid grid;
-    size_t budget = 5000000;
-    BankLayout work = source;
-    BankPosition buffer;
-    unsigned bufferWidth=0,bufferHeight=0;
-    auto overlapsBuffer = [&](const BankItem& item,BankPosition p) {
-        return buffer.page>=0 && p.page==buffer.page && p.x<buffer.x+int(bufferWidth) && p.x+int(item.width)>buffer.x &&
-            p.y<buffer.y+int(bufferHeight) && p.y+int(item.height)>buffer.y;
-    };
-    auto heldForBuffer = [&](int i,BankPosition p) {
-        return overlapsBuffer(work.items[i],p) && work.items[i].width*work.items[i].height<bufferWidth*bufferHeight;
-    };
-    auto add = [&](BankStep step) {
-        if (plan.steps.size() >= 8192 || !ApplyBankStep(work,step)) return false;
-        plan.steps.push_back(step); return true;
-    };
-    auto move = [&](int i,BankPosition p) {
-        BankGrid free;
-        const bool moved=free.Build(work) && free.Fits(work.items[i],p,i) && add({work.items[i].id,true,{}}) && add({work.items[i].id,false,p});
-        if (moved && overlapsBuffer(work.items[i],p) && work.items[i].width*work.items[i].height>=bufferWidth*bufferHeight) buffer={};
-        return moved;
-    };
-    std::set<std::tuple<int,int,int,unsigned,unsigned>> prepared;
-    auto consolidate = [&]() {
-        BankGrid finalGrid;
-        if (!finalGrid.Build(target) || !grid.Build(work)) return false;
-        std::set<std::pair<unsigned,unsigned>> shapes;
-        for (int i:order) if (!(work.items[i].position==target.items[i].position)) shapes.insert({work.items[i].width,work.items[i].height});
-        for (auto shape=shapes.rbegin();shape!=shapes.rend();++shape) {
-            BankItem probe;probe.width=shape->first;probe.height=shape->second;
-            std::vector<std::tuple<bool,unsigned,size_t,int,int,int>> regions;
-            for (int p=0;p<int(work.pages.size());++p) for (int y=0;y<work.pages[p].height;++y) for (int x=0;x<work.pages[p].width;++x) {
-                const BankPosition region{p,x,y};
-                const auto key=std::make_tuple(p,x,y,probe.width,probe.height);
-                if (!budget) return false;
-                --budget;
-                if (prepared.count(key) || !grid.Inside(probe,region)) continue;
-                const auto blockers=grid.Collisions(probe,region);
-                if (blockers.empty() || std::any_of(blockers.begin(),blockers.end(),[&](int i) {
-                    return i<0 || work.items[i].width*work.items[i].height>=probe.width*probe.height || std::find(order.begin(),order.end(),i)==order.end();
-                })) continue;
-                unsigned area=0;
-                for (int i:blockers) area+=work.items[i].width*work.items[i].height;
-                regions.emplace_back(!finalGrid.Fits(probe,region),area,blockers.size(),p,y,x);
-            }
-            std::sort(regions.begin(),regions.end());
-            for (const auto& candidate:regions) {
-                const int p=std::get<3>(candidate),y=std::get<4>(candidate),x=std::get<5>(candidate);
-                const auto key=std::make_tuple(p,x,y,probe.width,probe.height);
-                const auto blockers=grid.Collisions(probe,{p,x,y});
-                const auto checkpoint=work;const auto savedBuffer=buffer;const auto count=plan.steps.size();
-                bool cleared=true;
-                for (int i:blockers) {
-                    bool placed=false;
-                    for (int page=0;page<int(work.pages.size()) && !placed;++page)
-                        for (int row=0;row<work.pages[page].height && !placed;++row)
-                            for (int column=0;column<work.pages[page].width && !placed;++column) {
-                                if (!budget) {cleared=false;break;}
-                                --budget;
-                                const auto& item=work.items[i];
-                                if (page==p && column<x+int(probe.width) && column+int(item.width)>x && row<y+int(probe.height) && row+int(item.height)>y) continue;
-                                const BankPosition destination{page,column,row};
-                                if (grid.Fits(item,destination)) {placed=move(i,destination);if (placed) grid.Build(work);}
-                            }
-                    if (!placed) {cleared=false;break;}
-                }
-                if (cleared) {prepared.insert(key);buffer={p,x,y};bufferWidth=probe.width;bufferHeight=probe.height;return true;}
-                work=checkpoint;buffer=savedBuffer;plan.steps.resize(count);grid.Build(work);
-                if (!budget) return false;
-            }
-        }
-        return false;
-    };
-    for (size_t pass = 0; pass < order.size() && !(work == target); ++pass) {
-      bool progress = false;
-      for (auto i : order) {
-        const auto wanted = target.items[i].position;
-        if (work.items[i].position == wanted) continue;
-        if (heldForBuffer(i,wanted)) continue;
-        if (!grid.Build(work)) { plan.error = "Bank layout is invalid."; break; }
-        if (!grid.Fits(work.items[i],wanted,i)) continue;
-        if (!move(i,wanted)) { plan.error = "Bank move could not be planned."; break; }
-        progress = true;
-      }
-      if (!plan.error.empty() || work == target) break;
-      if (progress) continue;
-      for (auto i : order) {
-        const auto wanted = target.items[i].position;
-        if (work.items[i].position == wanted) continue;
-        if (heldForBuffer(i,wanted)) continue;
-        const auto checkpoint = work;
-        const auto savedBuffer = buffer;
-        const auto stepCount = plan.steps.size();
-        if (!grid.Build(work)) { plan.error = "Bank layout is invalid."; break; }
-        auto blockers = grid.Collisions(work.items[i],wanted,i);
-        std::stable_sort(blockers.begin(),blockers.end(),[&](int a,int b) { return work.items[a].width*work.items[a].height > work.items[b].width*work.items[b].height; });
-        for (int b : blockers) {
-            if (b < 0) { plan.error = "Bank destination is invalid."; break; }
-            bool placed = false;
-            const auto final = target.items[b].position;
-            if (!(final == work.items[b].position) && !heldForBuffer(b,final) && grid.Fits(work.items[b],final)) placed = move(b,final);
-            if (placed) { grid.Build(work); continue; }
-            BankPosition scratch;
-            uint64_t best = UINT64_MAX;
-            std::set<std::pair<unsigned,unsigned>> shapes;
-            for (size_t k = 0; k < work.items.size(); ++k) if (!(work.items[k].position == target.items[k].position)) shapes.insert({work.items[k].width,work.items[k].height});
-            for (size_t p = 0; p < work.pages.size(); ++p) {
-                for (int y = 0; y < work.pages[p].height; ++y) for (int x = 0; x < work.pages[p].width; ++x) {
-                    if (!budget) { plan.steps.clear(); plan.error = "Bank layout is too complex to sort."; return plan; }
-                    --budget;
-                    const BankPosition position{static_cast<int>(p),x,y};
-                    const auto& item = work.items[b];
-                    const bool overlaps = position.page == wanted.page && x < wanted.x + static_cast<int>(work.items[i].width) && x + static_cast<int>(item.width) > wanted.x && y < wanted.y + static_cast<int>(work.items[i].height) && y + static_cast<int>(item.height) > wanted.y;
-                    if (overlaps || !grid.Fits(item,position)) continue;
-                    uint64_t score = 0;
-                    for (const auto& shape : shapes) {
-                        BankItem probe; probe.width = shape.first; probe.height = shape.second;
-                        const uint64_t area = probe.width*probe.height;
-                        for (int py = std::max(0,y-int(probe.height)+1); py < y+int(item.height); ++py)
-                            for (int px = std::max(0,x-int(probe.width)+1); px < x+int(item.width); ++px)
-                                if (grid.Fits(probe,{int(p),px,py})) score += area*area*area;
-                    }
-                    if (score < best) { best = score; scratch = position; }
-                }
-                if (!plan.error.empty()) break;
-            }
-            if (scratch.page >= 0) { placed = move(b,scratch); if (placed) grid.Build(work); }
-            if (!placed) { plan.error = "Free some bank space to rearrange larger items."; break; }
-        }
-        if (!plan.error.empty()) { work = checkpoint; buffer=savedBuffer; plan.steps.resize(stepCount); plan.error.clear(); continue; }
-        if (!move(i,wanted)) { plan.error = "Bank move could not be planned."; break; }
-        progress = true;
-        break;
-      }
-      if (!plan.error.empty()) break;
-      if (!progress && !consolidate()) { plan.error = "Free some bank space to rearrange larger items."; break; }
-    }
-    if (!plan.error.empty() || !(work == target)) {
-        plan.steps.clear();
-        if (plan.error.empty()) plan.error = "Bank layout could not be sorted.";
+    if (source.pages!=target.pages || source.items.size()!=target.items.size() || source.active || target.active) {
+        plan.error="Bank layout is invalid.";
         return plan;
     }
-    plan.result = std::move(work);
+    std::vector<BankShape> pages;
+    for (const auto& page:source.pages) pages.push_back({unsigned(page.width),unsigned(page.height)});
+    std::vector<BankMovement::Item> items;
+    items.reserve(source.items.size());
+    for (size_t i=0;i<source.items.size();++i) {
+        const auto& item=source.items[i];
+        items.push_back({item.position,target.items[i].position,{item.width,item.height}});
+    }
+    const std::vector<unsigned> selected(order.begin(),order.end());
+    std::vector<uint32_t> workspace((BankMovement::dr_bank_bytes()+3)/4);
+    std::vector<BankMovement::Move> moves(4096);
+    const int count=BankMovement::dr_bank_plan(workspace.data(),pages.data(),pages.size(),items.data(),
+        items.size(),selected.data(),selected.size(),moves.data());
+    if (count<0) {
+        switch (count) {
+        case -2: plan.error="Bank layout is too complex to sort."; break;
+        case -3: plan.error="Bank move could not be planned."; break;
+        case -4: plan.error="Free some bank space to rearrange larger items."; break;
+        case -5: plan.error="Bank layout could not be sorted."; break;
+        default: plan.error="Bank layout is invalid.";
+        }
+        return plan;
+    }
+    auto work=source;
+    plan.steps.reserve(2*count);
+    for (int i=0;i<count;++i) {
+        const auto& move=moves[i];
+        auto& item=work.items.at(move.index);
+        if (!(item.position==move.from)) { plan.steps.clear(); plan.error="Bank move could not be planned."; return plan; }
+        plan.steps.push_back({item.id,true,{}});
+        plan.steps.push_back({item.id,false,move.to});
+        item.position=move.to;
+    }
+    if (!(work==target)) { plan.steps.clear(); plan.error="Bank layout could not be sorted."; return plan; }
+    plan.result=std::move(work);
     return plan;
 }
 inline BankPlan PlanBankSort(const BankLayout& source,int currentPage,bool allPages) {

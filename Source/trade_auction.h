@@ -1,4 +1,5 @@
 #pragma once
+#include "rules.h"
 #include "leaderboard.h"
 #include <map>
 #include <optional>
@@ -58,12 +59,12 @@ struct WantedIndex {
     uint64_t expires=0;
 };
 
+inline RuleText Bytes(const std::string& value) { return {value.data(),value.size()}; }
 inline bool Hex(const std::string& text,size_t length) {
-    return text.size()==length && text.find_first_not_of("0123456789abcdef")==std::string::npos;
+    return text.size()==length && dr_trade_key(text.data(),text.size(),true);
 }
 inline bool Definition(const std::string& name) {
-    return !name.empty() && name.size()<=192 &&
-        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.-")==std::string::npos;
+    return dr_trade_key(name.data(),name.size(),false);
 }
 inline bool CanTrack(const Offer& offer) {
     return !offer.closed && !offer.WantedOnly() && Hex(offer.id,32) &&
@@ -75,8 +76,7 @@ inline const Value& Require(const Value& object,const char* key,Value::Type type
     return *field;
 }
 inline std::string Text(const Value& field,size_t limit,bool allowEmpty=false) {
-    if (field.type!=Value::Type::String || (!allowEmpty && field.text.empty()) || field.text.size()>limit ||
-        std::any_of(field.text.begin(),field.text.end(),[](unsigned char c){return c<32 || c==127;}))
+    if (field.type!=Value::Type::String || !dr_trade_text(Bytes(field.text),limit,allowEmpty))
         throw std::runtime_error("Invalid Trade Auction response text.");
     return field.text;
 }
@@ -105,10 +105,8 @@ inline Page ReadPage(const Value& value) {
             }
         }
         const auto* item=row.Find("item");
-        if (!Hex(offer.id,32) || !seen.insert(offer.id).second || !offer.revision ||
-            !item || (item->type!=Value::Type::Object && item->type!=Value::Type::Null) ||
-            (!offer.wantedDefinition.empty() && (!Definition(offer.wantedDefinition) || offer.wanted.empty())) ||
-            (!offer.wantedSignature.empty() && (offer.wantedDefinition.empty() || !Hex(offer.wantedSignature,64))))
+        if (!dr_offer(Bytes(offer.id),offer.revision,Bytes(offer.wantedDefinition),Bytes(offer.wantedSignature),!offer.wanted.empty()) ||
+            !seen.insert(offer.id).second || !item || (item->type!=Value::Type::Object && item->type!=Value::Type::Null))
             throw std::runtime_error("Invalid Trade Auction offer.");
         if (item->type==Value::Type::Object) {
             offer.item.definition=Text(Require(*item,"definition",Value::Type::String),192);
@@ -117,19 +115,14 @@ inline Page ReadPage(const Value& value) {
             if (const auto* tier=item->Find("rollTier"))
                 offer.item.rollTier=static_cast<unsigned>(Leaderboard::Json::Integer(*tier,3));
             const auto& stats=Require(*item,"stats",Value::Type::Array).array;
-            if (!Definition(offer.item.definition) || !Hex(offer.item.signature,64) || stats.empty() || stats.size()>28)
+            if (!dr_trade_item(Bytes(offer.item.definition),Bytes(offer.item.signature),stats.size()))
                 throw std::runtime_error("Invalid Trade Auction item.");
             for (const auto& stat:stats) offer.item.stats.push_back(Text(stat,192));
         }
         page.offers.push_back(std::move(offer));
     }
     page.next=Text(Require(value,"next",Value::Type::String),43,true);
-    if (!page.next.empty()) {
-        const auto separator=page.next.find('.');
-        if (!separator || separator>10 || !Hex(page.next.substr(separator+1),32) ||
-            page.next.substr(0,separator).find_first_not_of("0123456789")!=std::string::npos)
-            throw std::runtime_error("Invalid Trade Auction page.");
-    }
+    if (!dr_trade_cursor(Bytes(page.next))) throw std::runtime_error("Invalid Trade Auction page.");
     return page;
 }
 

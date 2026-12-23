@@ -14,16 +14,13 @@ struct EnhancedSettings {
     bool sallySam = true;
     bool mythicCollection = true;
     bool Load(std::istream& input) {
-        unsigned version = 0, warning = 0, threshold = 0, intensity = 0, unbind = 0, look = 0, zoom = 0, timestamps = 0, trade = 1, vendors = 1, collection = 1;
-        if (!(input >> version >> warning >> threshold >> intensity >> unbind >> look) ||
-            (version < 1 || version > 6) || warning > 1 || unbind > 1 || look > 1 ||
-            (version >= 2 && (!(input >> zoom) || zoom > 1)) ||
-            (version >= 3 && (!(input >> timestamps) || timestamps > 1)) ||
-            (version >= 4 && (!(input >> trade) || trade > 1)) ||
-            (version >= 5 && (!(input >> vendors) || vendors > 1)) ||
-            (version >= 6 && (!(input >> collection) || collection > 1))) return false;
-        const EnhancedSettings value{{warning != 0,threshold,intensity},unbind != 0,look != 0,zoom != 0,timestamps != 0,trade != 0,vendors != 0,collection != 0};
-        if (!value.health.Valid()) return false;
+        unsigned fields[11]{};
+        if (!(input>>fields[0]) || fields[0]<1 || fields[0]>6) return false;
+        const size_t count=fields[0]+5;
+        for (size_t i=1;i<count;++i) if (!(input>>fields[i])) return false;
+        if (!dr_settings(fields,count)) return false;
+        const EnhancedSettings value{{fields[1]!=0,fields[2],fields[3]},fields[4]!=0,fields[5]!=0,
+            fields[6]!=0,fields[7]!=0,fields[8]!=0,fields[9]!=0,fields[10]!=0};
         input >> std::ws;
         if (!input.eof()) return false;
         *this = value;

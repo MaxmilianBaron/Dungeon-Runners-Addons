@@ -1,4 +1,5 @@
 #pragma once
+#include "rules.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -66,20 +67,28 @@ struct LoadoutHotbarPlan {
     std::vector<LoadoutBinding> changes;
     std::string error;
 };
+namespace EquipmentPlan {
+struct Binding { RuleText key; unsigned slot; };
+struct Choice { RuleText key; int slot; unsigned type,twoHanded,allowed; };
+struct Goal { RuleText key; unsigned type; };
+inline RuleText Text(const std::string& value) { return {value.data(),value.size()}; }
+extern "C" int dr_hotbar(const Binding*,size_t,const Binding*,size_t,const Binding*,size_t,uint32_t*);
+extern "C" int dr_select_gear(const Goal*,const Choice*,size_t,int*);
+}
+
 inline LoadoutHotbarPlan PlanLoadoutHotbar(const Loadout& goal,const std::vector<LoadoutBinding>& current,const std::vector<LoadoutSkill>& learned) {
     LoadoutHotbarPlan plan;
     if (!goal.Valid()) { plan.error="Saved loadout is invalid."; return plan; }
     if (!goal.hotbarSaved) return plan;
-    for (const auto& wanted:goal.hotbar) {
-        const auto position=std::find_if(current.begin(),current.end(),[&](const auto& value) { return value.slot==wanted.slot; });
-        if (position==current.end()) { plan.error="A saved hotbar slot is unavailable."; break; }
-        if (!wanted.key.empty()) {
-            const auto matches=std::count_if(learned.begin(),learned.end(),[&](const auto& value) { return value.key==wanted.key && value.rank; });
-            if (matches!=1) { plan.error="Missing learned skill: "+wanted.name; break; }
-        }
-        if (position->key!=wanted.key) plan.changes.push_back(wanted);
-    }
-    if (!plan.error.empty()) plan.changes.clear();
+    std::vector<EquipmentPlan::Binding> wanted,assigned,skills;
+    for (const auto& value:goal.hotbar) wanted.push_back({EquipmentPlan::Text(value.key),value.slot});
+    for (const auto& value:current) assigned.push_back({EquipmentPlan::Text(value.key),value.slot});
+    for (const auto& value:learned) skills.push_back({EquipmentPlan::Text(value.key),value.rank});
+    uint32_t mask=0;
+    const auto status=EquipmentPlan::dr_hotbar(wanted.data(),wanted.size(),assigned.data(),assigned.size(),skills.data(),skills.size(),&mask);
+    if (status<0) plan.error="A saved hotbar slot is unavailable.";
+    else if (status>0) plan.error="Missing learned skill: "+goal.hotbar.at(status-1).name;
+    else for (size_t i=0;i<goal.hotbar.size();++i) if (mask&(1u<<i)) plan.changes.push_back(goal.hotbar[i]);
     return plan;
 }
 inline bool WriteLoadouts(std::ostream& out,const std::string& owner,const std::vector<Loadout>& sets) {
@@ -158,25 +167,32 @@ struct LoadoutSnapshot {
             p.x<item.at.x+item.width && item.at.x<p.x+width && p.y<item.at.y+item.height && item.at.y<p.y+height) return false;
         return true;
     }
-    bool Space(int width,int height,LoadoutPosition& result) const {
-        for (size_t b=0;b<bags.size();++b) if (!bags[b].bank) {
-            for (int y=0;y<=bags[b].height-height;++y) for (int x=0;x<=bags[b].width-width;++x) {
-                LoadoutPosition p{static_cast<int>(b),x,y,-1};
-                if (Free(p,width,height)) { result=p; return true; }
+    bool FindSpace(int width,int height,bool bank,int preferred,LoadoutPosition& result) const {
+        if (bank && !bankOpen) return false;
+        for (int pass=0;pass<(bank?2:1);++pass) for (size_t b=0;b<bags.size();++b) {
+            const auto& bag=bags[b];
+            if (bag.bank!=bank || (bank && ((bag.id==preferred)!=(pass==0)))) continue;
+            uint32_t rows[32]{};
+            for (const auto& item:items) {
+                if (item.at.inventory!=static_cast<int>(b) || item.at.slot>=0) continue;
+                if (item.width<1 || item.width>32 || item.height<1 || item.height>32 ||
+                    item.at.x<0 || item.at.x>32-item.width || item.at.y<0 || item.at.y>32-item.height) return false;
+                const auto mask=(UINT32_MAX>>(32-item.width))<<item.at.x;
+                for (int y=item.at.y;y<item.at.y+item.height;++y) rows[y]|=mask;
+            }
+            const int cell=dr_space(rows,bag.width,bag.height,width,height);
+            if (cell>=0) {
+                result={static_cast<int>(b),cell%bag.width,cell/bag.width,-1};
+                return true;
             }
         }
         return false;
     }
+    bool Space(int width,int height,LoadoutPosition& result) const {
+        return FindSpace(width,height,false,0,result);
+    }
     bool BankSpace(int width,int height,int preferred,LoadoutPosition& result) const {
-        if (!bankOpen) return false;
-        for (int pass=0;pass<2;++pass) for (size_t b=0;b<bags.size();++b) {
-            if (!bags[b].bank || ((bags[b].id==preferred)!=(pass==0))) continue;
-            for (int y=0;y<=bags[b].height-height;++y) for (int x=0;x<=bags[b].width-width;++x) {
-                LoadoutPosition p{static_cast<int>(b),x,y,-1};
-                if (Free(p,width,height)) { result=p; return true; }
-            }
-        }
-        return false;
+        return FindSpace(width,height,true,preferred,result);
     }
     bool Valid() const {
         if (bags.empty() || bags.size()>16 || items.size()>2048) return false;
@@ -220,27 +236,35 @@ struct LoadoutPlan {
     std::vector<LoadoutReturn> bankReturns;
     std::string error;
 };
+namespace EquipmentPlan {
+struct Bag { int id,width,height; unsigned bank; };
+struct Item { LoadoutPosition at; int width,height; unsigned twoHanded; int returnTo; };
+struct Step { int index,slot; LoadoutPosition source,destination; };
+static_assert(sizeof(Item)==32 && sizeof(Step)==40 && sizeof(Bag)==16);
+extern "C" int dr_loadout(const Bag*,size_t,Item*,Item*,size_t,const int*,Step*,size_t);
+}
+
 inline LoadoutPlan PlanLoadout(LoadoutSnapshot state,const Loadout& goal,const std::vector<LoadoutReturn>& bankReturns={}) {
     LoadoutPlan plan;
     if (!goal.Valid() || !state.Valid()) { plan.error="Equipment data is unavailable."; return plan; }
     if (!state.held.ref.key.empty()) { plan.error="Put down the item on your cursor first."; return plan; }
-    std::array<int,10> wanted; wanted.fill(-1);
+    std::array<int,10> wanted;
+    EquipmentPlan::Goal slots[10];
+    for (size_t i=0;i<goal.slots.size();++i) slots[i]={EquipmentPlan::Text(goal.slots[i].key),LoadoutSlots[i].type};
+    std::vector<EquipmentPlan::Choice> candidates;
+    candidates.reserve(state.items.size());
+    for (const auto& item:state.items)
+        candidates.push_back({EquipmentPlan::Text(item.ref.key),item.at.slot,item.ref.type,item.ref.twoHanded,item.equippable});
+    const int blocked=EquipmentPlan::dr_select_gear(slots,candidates.data(),candidates.size(),wanted.data());
+    if (blocked) { plan.error="Cannot equip: "+goal.slots.at(blocked-1).name; return plan; }
     std::set<int> used;
-    for (size_t s=0;s<goal.slots.size();++s) {
-        const auto& ref=goal.slots[s];
-        if (ref.key.empty()) continue;
-        const int current=state.Equipped(s);
-        if (current>=0 && state.items[current].ref.key==ref.key) { wanted[s]=current; used.insert(current); }
-    }
     std::string missing;
     for (size_t s=0;s<goal.slots.size();++s) {
-        const auto& ref=goal.slots[s];
-        if (ref.key.empty() || wanted[s]>=0) continue;
-        for (size_t i=0;i<state.items.size();++i) if (!used.count(static_cast<int>(i)) && state.items[i].ref.key==ref.key && state.items[i].ref.Fits(s)) {
-            wanted[s]=static_cast<int>(i); used.insert(static_cast<int>(i)); break;
+        if (wanted[s]>=0) used.insert(wanted[s]);
+        else if (!goal.slots[s].key.empty()) {
+            if (!missing.empty()) missing+="\n";
+            missing+=std::string(LoadoutSlots[s].name)+": "+goal.slots[s].name;
         }
-        if (wanted[s]<0) { if (!missing.empty()) missing+="\n"; missing+=std::string(LoadoutSlots[s].name)+": "+ref.name; }
-        else if (!state.items[wanted[s]].equippable) { plan.error="Cannot equip: "+ref.name; return plan; }
     }
     if (!missing.empty()) { plan.error="Missing items:\n"+missing+(state.bankOpen ? "" : "\nOpen the bank to use stored items."); return plan; }
     std::vector<int> returnBank(state.items.size(),-1);
@@ -268,58 +292,28 @@ inline LoadoutPlan PlanLoadout(LoadoutSnapshot state,const Loadout& goal,const s
         if (main>=0 && state.items[main].ref.twoHanded) markReturn(main,wanted[1]);
     }
     for (size_t i=0;i<returnBank.size();++i) if (returnBank[i]>=0) plan.bankReturns.push_back({state.items[i],returnBank[i]});
-    std::vector<bool> returned(state.items.size(),false);
-    const auto storeReturns=[&](LoadoutSnapshot& next,std::vector<LoadoutStep>& steps,std::vector<bool>& stored) {
-        for (size_t i=0;i<returnBank.size();++i) if (returnBank[i]>=0 && !stored[i] && next.items[i].at.inventory>=0) {
-            auto& item=next.items[i];
-            LoadoutPosition place;
-            if (!next.BankSpace(item.width,item.height,returnBank[i],place)) continue;
-            steps.push_back({LoadoutOperation::Store,item,-1,place}); item.at=place; stored[i]=true;
-        }
-    };
-    storeReturns(state,plan.steps,returned);
-    for (size_t pass=0;pass<wanted.size();++pass) {
-        bool pending=false,advanced=false;
-        for (size_t s=0;s<wanted.size();++s) {
-            if (wanted[s]<0 || state.items[wanted[s]].at.slot==static_cast<int>(s)) continue;
-            pending=true;
-            auto next=state;
-            auto stored=returned;
-            std::vector<LoadoutStep> steps;
-            std::set<int> displaced;
-            const int current=next.Equipped(s);
-            if (current>=0) displaced.insert(current);
-            if (next.items[wanted[s]].at.slot>=0) displaced.insert(wanted[s]);
-            if (s==0 && next.items[wanted[s]].ref.twoHanded) { const int off=next.Equipped(1); if (off>=0) displaced.insert(off); }
-            if (s==1) { const int main=next.Equipped(0); if (main>=0 && next.items[main].ref.twoHanded) displaced.insert(main); }
-            bool fits=true;
-            for (int index:displaced) {
-                auto& item=next.items[index];
-                LoadoutPosition place;
-                if (!next.Space(item.width,item.height,place)) { fits=false; break; }
-                steps.push_back({LoadoutOperation::Unequip,item,item.at.slot,place}); item.at=place;
-                storeReturns(next,steps,stored);
-            }
-            if (!fits) continue;
-            auto& item=next.items[wanted[s]];
-            const auto source=item.at;
-            item.at={};
-            LoadoutPosition recovery;
-            if (!next.Space(item.width,item.height,recovery)) continue;
-            item.at=source;
-            steps.push_back({LoadoutOperation::Take,item,static_cast<int>(s),recovery});
-            item.at={-1,0,0,static_cast<int>(s)};
-            storeReturns(next,steps,stored);
-            state=std::move(next); returned=std::move(stored);
-            plan.steps.insert(plan.steps.end(),steps.begin(),steps.end());
-            advanced=true; break;
-        }
-        if (!pending) break;
-        if (!advanced) { plan.steps.clear(); plan.error="Make room in Inventory to switch this equipment."; return plan; }
+    std::vector<EquipmentPlan::Bag> bags;
+    for (const auto& bag:state.bags) bags.push_back({bag.id,bag.width,bag.height,bag.bank});
+    std::vector<EquipmentPlan::Item> items;
+    items.reserve(state.items.size());
+    for (const auto& item:state.items)
+        items.push_back({item.at,item.width,item.height,item.ref.twoHanded,returnBank[items.size()]});
+    std::vector<EquipmentPlan::Item> scratch(items.size());
+    // Each item returns at most once. Each slot can displace three items and take one.
+    std::vector<EquipmentPlan::Step> steps(items.size()+4*wanted.size());
+    const int count=EquipmentPlan::dr_loadout(bags.data(),bags.size(),items.data(),scratch.data(),items.size(),wanted.data(),steps.data(),steps.size());
+    if (count<0) {
+        plan.error=count==-1 ? "Make room in Inventory to switch this equipment." :
+            count==-2 ? "Make room in the bank for the equipment being removed." : "Equipment data is unavailable.";
+        return plan;
     }
-    storeReturns(state,plan.steps,returned);
-    for (size_t i=0;i<returnBank.size();++i) if (returnBank[i]>=0 && !returned[i]) {
-        plan.steps.clear(); plan.error="Make room in the bank for the equipment being removed."; return plan;
+    for (int i=0;i<count;++i) {
+        const auto& step=steps[i];
+        auto& item=state.items.at(step.index);
+        item.at=step.source;
+        const auto operation=step.slot<0 ? LoadoutOperation::Store :
+            step.source.slot>=0 ? LoadoutOperation::Unequip : LoadoutOperation::Take;
+        plan.steps.push_back({operation,item,step.slot,step.destination});
     }
     return plan;
 }

@@ -19,67 +19,13 @@ struct DungeonHistoryView { std::vector<DungeonRecord> records; char status[128]
 struct DungeonHistorySnapshot { std::vector<std::shared_ptr<const DungeonRecord>> records; char status[128]{}; };
 
 inline bool MeterNumber(double value) { return std::isfinite(value) && value >= 0 && value <= 1e15; }
-inline bool MeterRange(uint32_t first,uint32_t count,size_t size) { return first <= size && count <= size-first; }
-inline bool ValidCriticalHits(const CriticalHits& crit,uint32_t hits) {
-    const uint64_t categorized = uint64_t(crit.weaponHits)+crit.magicHits+crit.otherHits+crit.reflectedHits;
-    if (categorized && (categorized != crit.known || crit.weapon > crit.weaponHits || crit.magic > crit.magicHits ||
-        uint64_t(crit.weapon)+crit.magic > crit.total || crit.total-crit.weapon-crit.magic > crit.otherHits)) return false;
-    return crit.known <= hits && crit.total <= crit.known && uint64_t(crit.weapon)+crit.magic <= crit.total;
-}
-inline bool ValidMeterRow(const PlayerRow& row) {
-    return ValidCriticalHits(row.critical,row.hits) && row.characterId && std::memchr(row.name,0,sizeof(row.name)) && MeterNumber(row.damage) && MeterNumber(row.dps) &&
-        MeterNumber(row.unrecordedSkillDamage) && MeterNumber(row.unrecordedTargetDamage) && row.skillCount<=MeterSkills && row.targetCount<=MeterTargets;
-}
-inline bool ValidHitStatistics(const HitStatistics& stats,const CriticalHits& critical,uint32_t hits,double damage) {
-    const auto valid = [](const HitValues& value) {
-        if (!value.hits) return !value.amount && !value.lowest && !value.highest;
-        return value.lowest && value.lowest <= value.highest && value.highest <= INT32_MAX &&
-            uint64_t(value.lowest)*value.hits <= value.amount && value.amount <= uint64_t(value.highest)*value.hits;
-    };
-    const uint64_t count = uint64_t(stats.normal.hits)+stats.critical.hits;
-    if (!valid(stats.normal) || !valid(stats.critical) || count > hits) return false;
-    if (!count) return true;
-    if (count != critical.known || stats.critical.hits != critical.total) return false;
-    const double recorded = static_cast<double>(stats.normal.amount+stats.critical.amount)/256.0;
-    return recorded <= damage && (count != hits || recorded == damage);
-}
+extern "C" bool dr_player(const PlayerRow*);
+extern "C" bool dr_meter_view(double,const PlayerRow*,size_t,const PetRow*,size_t,const SkillRow*,size_t,
+    const TargetRow*,size_t,const DetailRow*,size_t);
+inline bool ValidMeterRow(const PlayerRow& row) { return dr_player(&row); }
 inline bool ValidMeterView(const MeterView& view) {
-    if (view.playerCount>MeterPlayers || view.petCount>MeterPets || !MeterNumber(view.duration) || view.duration>1e9 ||
-        view.skills.size()>MeterSkills || view.targets.size()>MeterTargets || view.details.size()>MeterDetails) return false;
-    for (const auto& skill:view.skills) if (!std::memchr(skill.name,0,sizeof(skill.name)) || !std::memchr(skill.damageType,0,sizeof(skill.damageType)) ||
-        !std::memchr(skill.component,0,sizeof(skill.component)) || !MeterNumber(skill.damage) || !MeterNumber(skill.dps) || !ValidCriticalHits(skill.critical,skill.hits) ||
-        !ValidHitStatistics(skill.values,skill.critical,skill.hits,skill.damage)) return false;
-    size_t skills=0,targets=0,details=0;
-    const auto validRow=[&](const PlayerRow& row) {
-        if (!ValidMeterRow(row) || !MeterRange(row.skillFirst,row.skillCount,view.skills.size()) || !MeterRange(row.targetFirst,row.targetCount,view.targets.size()) ||
-            (row.skillCount && row.skillFirst!=skills) || (row.targetCount && row.targetFirst!=targets)) return false;
-        for (uint32_t i=0;i<row.targetCount;++i) {
-            const auto& target=view.targets[row.targetFirst+i];
-            if (!std::memchr(target.counterpart,0,sizeof(target.counterpart)) || !MeterNumber(target.damage) || !MeterNumber(target.dps) || !MeterNumber(target.unrecordedDamage) ||
-                !MeterRange(target.detailFirst,target.detailCount,view.details.size()) || (target.detailCount && target.detailFirst!=details)) return false;
-            for (uint32_t j=0;j<target.detailCount;++j) {
-                const auto& detail=view.details[target.detailFirst+j];
-                if (!MeterNumber(detail.damage) || !ValidCriticalHits(detail.critical,detail.hits) || !ValidHitStatistics(detail.values,detail.critical,detail.hits,detail.damage) ||
-                    detail.skill<row.skillFirst || detail.skill-row.skillFirst>=row.skillCount) return false;
-            }
-            details+=target.detailCount;
-        }
-        skills+=row.skillCount; targets+=row.targetCount;
-        return true;
-    };
-    for (uint32_t i=0;i<view.playerCount;++i) {
-        if (!validRow(view.players[i])) return false;
-        for (uint32_t j=0;j<i;++j) if (view.players[i].characterId==view.players[j].characterId) return false;
-    }
-    for (uint32_t i=0;i<view.petCount;++i) {
-        const auto& pet=view.pets[i];
-        if (!pet.key || !validRow(pet.data)) return false;
-        bool owner=false;
-        for (uint32_t j=0;j<view.playerCount;++j) if (view.players[j].characterId==pet.data.characterId) owner=true;
-        if (!owner) return false;
-        for (uint32_t j=0;j<i;++j) if (view.pets[j].key==pet.key && view.pets[j].data.characterId==pet.data.characterId) return false;
-    }
-    return skills==view.skills.size() && targets==view.targets.size() && details==view.details.size();
+    return dr_meter_view(view.duration,view.players,view.playerCount,view.pets,view.petCount,
+        view.skills.data(),view.skills.size(),view.targets.data(),view.targets.size(),view.details.data(),view.details.size());
 }
 inline bool ValidDungeonRecord(const DungeonRecord& record) {
     return record.id && record.id!=UINT64_MAX && record.started>0 && record.ended>=record.started && record.ended<=32503680000LL && record.flags<=7 &&
@@ -109,8 +55,7 @@ static_assert(sizeof(OldRecord)==1886344 && sizeof(PreviousRecord)==136832 && si
 static_assert(sizeof(RecordHeader)==204 && sizeof(ViewHeader)==28);
 
 inline void Hash(uint32_t& sum,const void* data,size_t size) {
-    const auto* bytes=static_cast<const unsigned char*>(data);
-    for (size_t i=0;i<size;++i) sum=(sum^bytes[i])*16777619u;
+    sum=dr_history_hash(sum,data,size);
 }
 struct Output {
     std::ofstream& stream;

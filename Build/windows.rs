@@ -269,6 +269,38 @@ pub fn build(game: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 fn compile(tc: &Toolchain, src: &Path, out: &Path) -> Result<()> {
+    let rules = out.join("rules.obj");
+    execute(
+        Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--crate-type=lib",
+                "--target=i686-pc-windows-gnullvm",
+                "--emit=obj",
+                "-Cpanic=abort",
+                "-Copt-level=3",
+                "-Ccodegen-units=1",
+            ])
+            .arg(src.join("rules.rs"))
+            .arg("-o")
+            .arg(&rules),
+    )?;
+    execute(
+        tc.command("cl.exe", out)?
+            .args([
+                "/nologo",
+                "/O2",
+                "/MT",
+                "/EHsc",
+                "/std:c++17",
+                "/utf-8",
+                "/Fe:RulesCheck.exe",
+            ])
+            .arg(format!("/I{}", out.display()))
+            .arg(src.join("../Build/RulesCheck.cpp"))
+            .arg(&rules),
+    )?;
+    execute(&mut Command::new(out.join("RulesCheck.exe")))?;
     for (dll, def, files) in [
         ("d3d9", "d3d9", &["addon_loader.cpp"][..]),
         (
@@ -318,7 +350,7 @@ fn compile(tc: &Toolchain, src: &Path, out: &Path) -> Result<()> {
         .arg(format!("/OUT:{dll}.dll"))
         .arg(format!("/DEF:{}", src.join(format!("{def}.def")).display()));
         if dll == "Addons" {
-            cmd.arg(out.join("https-build/AddonHttps.lib"));
+            cmd.arg(&rules).arg(out.join("https-build/AddonHttps.lib"));
             for lib in ["mbedtls", "mbedx509", "mbedcrypto"] {
                 cmd.arg(out.join(format!("https-build/mbedtls/library/{lib}.lib")));
             }

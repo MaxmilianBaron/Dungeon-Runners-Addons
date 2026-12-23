@@ -10,8 +10,32 @@ static void check(bool ok) {
     if (!ok) throw std::runtime_error("Collection check failed.");
 }
 
+// Baseline from the original C++ catalogue. Recheck when changing game data.
+static void CheckRollLabels() {
+    using namespace TradeAuction;
+    uint64_t hash=14695981039346656037ull;
+    auto record=[&](const auto& recipe, unsigned tier, const auto& choices){
+        auto label=ShieldBlockLabel(recipe,tier,choices);
+        label+=CompatibleRolls(recipe,choices) ? 'Y' : 'N';
+        for(unsigned char c:label) hash=(hash^c)*1099511628211ull;
+    };
+    for(const auto& recipe:TradeRollRecipes){
+        std::array<unsigned,6> choices{};
+        for(unsigned tier=0;tier<=3;++tier) record(recipe,tier,choices);
+        for(size_t i=0;i<choices.size() && recipe.slots[i];++i){
+            for(unsigned n=1;n<=TradeRollGroups[recipe.slots[i]].count;++n){
+                choices[i]=n;
+                record(recipe,0,choices);
+            }
+            choices[i]=1;
+        }
+    }
+    check(hash==15371379409213581111ull);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
+    CheckRollLabels();
     namespace fs = std::filesystem;
     const fs::path test = fs::absolute(argv[1]) / ("collection-" + std::to_string(GetCurrentProcessId()));
     check(fs::create_directory(test));

@@ -72,17 +72,6 @@ inline const TradeRollOption* RollChoice(unsigned group,unsigned number) {
     return number && number<=slot.count ? &TradeRollOptions[slot.first+number-1] : nullptr;
 }
 
-inline bool CompatibleRolls(const TradeRollRecipe& recipe,const std::array<unsigned,6>& chosen) {
-    unsigned low=recipe.low,high=recipe.high;
-    for (size_t i=0;i<chosen.size();++i) if (chosen[i]) {
-        const auto* option=RollChoice(recipe.slots[i],chosen[i]);
-        if (!option) return false;
-        low=std::max(low,option->low);
-        high=std::min(high,option->high);
-    }
-    return low<=high;
-}
-
 inline int ShieldBlockEffect(std::string_view effect,unsigned tier,unsigned quality) {
     const auto end=std::end(TradeBlockEffects);
     const auto found=std::lower_bound(std::begin(TradeBlockEffects),end,effect,
@@ -90,42 +79,36 @@ inline int ShieldBlockEffect(std::string_view effect,unsigned tier,unsigned qual
     return found!=end && effect==found->effect ? found->values[(quality==7 ? 3u : 0u)+tier-1] : 0;
 }
 
+namespace RollRules {
+using Range=TradeRuleRange;
+using Roll=TradeRuleRoll;
+struct Slot { const Roll* data; size_t count; };
+extern "C" bool dr_compatible(Range,const Slot*,const unsigned*);
+extern "C" void dr_block_range(Range,const Slot*,const unsigned*,const int*,unsigned,int*,int*);
+
+inline std::array<Slot,6> Slots(const TradeRollRecipe& recipe,unsigned quality) {
+    static_assert(std::size(TradeUniqueRules)==std::size(TradeRollOptions));
+    static_assert(std::size(TradeMythicRules)==std::size(TradeRollOptions));
+    const auto* rows=quality==7 ? TradeMythicRules : TradeUniqueRules;
+    std::array<Slot,6> slots{};
+    for (size_t i=0;i<slots.size();++i) {
+        const auto& group=TradeRollGroups[recipe.slots[i]];
+        if (group.count) slots[i]={rows+group.first,group.count};
+    }
+    return slots;
+}
+}
+inline bool CompatibleRolls(const TradeRollRecipe& recipe,const std::array<unsigned,6>& chosen) {
+    return RollRules::dr_compatible({recipe.low,recipe.high},RollRules::Slots(recipe,5).data(),chosen.data());
+}
 inline std::string ShieldBlockLabel(const TradeRollRecipe& recipe,unsigned tier,const std::array<unsigned,6>& chosen) {
-    int minimum=INT_MAX,maximum=INT_MIN;
+    int minimum=0,maximum=0,base[3]{};
     const auto& fixed=TradeFixedEffectSets[recipe.fixedSet];
     const unsigned quality=std::string_view(recipe.rarity)=="Mythic" ? 7 : 5;
-    for (unsigned level=tier ? tier : 1;level<=(tier ? tier : 3);++level) {
-        int first=0,last=0;
+    for (unsigned level=1;level<=3;++level)
         for (unsigned i=0;i<fixed.count;++i)
-            first+=ShieldBlockEffect(TradeFixedEffectIds[fixed.first+i],level,quality);
-        last=first;
-        auto candidate=chosen;
-        for (size_t i=0;i<recipe.slots.size() && recipe.slots[i];++i) {
-            const auto group=recipe.slots[i];
-            if (const auto* roll=RollChoice(group,chosen[i])) {
-                const int block=ShieldBlockEffect(roll->effect ? roll->effect : "",level,quality);
-                first+=block;
-                last+=block;
-                continue;
-            }
-            int low=INT_MAX,high=INT_MIN;
-            for (unsigned option=1;option<=TradeRollGroups[group].count;++option) {
-                candidate[i]=option;
-                if (!CompatibleRolls(recipe,candidate)) continue;
-                const auto* roll=RollChoice(group,option);
-                const int block=ShieldBlockEffect(roll->effect ? roll->effect : "",level,quality);
-                low=std::min(low,block);
-                high=std::max(high,block);
-            }
-            candidate[i]=chosen[i];
-            if (low<=high) {
-                first+=low;
-                last+=high;
-            }
-        }
-        minimum=std::min(minimum,first);
-        maximum=std::max(maximum,last);
-    }
+            base[level-1]+=ShieldBlockEffect(TradeFixedEffectIds[fixed.first+i],level,quality);
+    RollRules::dr_block_range({recipe.low,recipe.high},RollRules::Slots(recipe,quality).data(),chosen.data(),base,tier,&minimum,&maximum);
     return std::to_string(minimum)+(minimum==maximum ? "" : "–"+std::to_string(maximum))+"%";
 }
 
