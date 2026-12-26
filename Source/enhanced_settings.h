@@ -1,0 +1,48 @@
+#pragma once
+#include "low_hp_warning.h"
+#include "unbind_left_click.h"
+#include <filesystem>
+#include <fstream>
+
+struct EnhancedSettings {
+    LowHpSettings health{};
+    bool unbindLeft = false;
+    bool mouseLook = false;
+    bool enhancedZoom = false;
+    bool chatTimestamps = false;
+    bool tradeAuction = true;
+    bool sallySam = true;
+    bool mythicCollection = true;
+    bool Load(std::istream& input) {
+        unsigned fields[11]{};
+        if (!(input>>fields[0]) || fields[0]<1 || fields[0]>6) return false;
+        const size_t count=fields[0]+5;
+        for (size_t i=1;i<count;++i) if (!(input>>fields[i])) return false;
+        if (!dr_settings(fields,count)) return false;
+        const EnhancedSettings value{{fields[1]!=0,fields[2],fields[3]},fields[4]!=0,fields[5]!=0,
+            fields[6]!=0,fields[7]!=0,fields[8]!=0,fields[9]!=0,fields[10]!=0};
+        input >> std::ws;
+        if (!input.eof()) return false;
+        *this = value;
+        return true;
+    }
+    bool Write(std::ostream& output) const {
+        if (!health.Valid()) return false;
+        output << 6 << ' ' << (health.enabled ? 1 : 0) << ' ' << health.threshold << ' ' << health.intensity
+            << ' ' << (unbindLeft ? 1 : 0) << ' ' << (mouseLook ? 1 : 0) << ' ' << (enhancedZoom ? 1 : 0)
+            << ' ' << (chatTimestamps ? 1 : 0) << ' ' << (tradeAuction ? 1 : 0) << ' ' << (sallySam ? 1 : 0)
+            << ' ' << (mythicCollection ? 1 : 0) << '\n';
+        return output.good();
+    }
+    static EnhancedSettings Read(const std::filesystem::path& addons) {
+        EnhancedSettings value;
+        std::ifstream combined(addons / L"EnhancedSettings" / L"settings.ini");
+        if (combined.is_open()) { value.Load(combined); return value; }
+        std::ifstream health(addons / L"LowHPWarning" / L"settings.ini");
+        value.health.Load(health);
+        UnbindLeftClickSettings unbind;
+        std::ifstream controls(addons / L"UnbindLeftClick" / L"settings.ini");
+        if (unbind.Load(controls)) value.unbindLeft = unbind.enabled;
+        return value;
+    }
+};

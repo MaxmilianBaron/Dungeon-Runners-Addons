@@ -1,0 +1,12 @@
+* text=auto
+*.cpp text eol=lf linguist-language=C++
+*.h text eol=lf linguist-language=C++
+*.inl text eol=lf linguist-language=C++
+/Build/*.inc text eol=lf linguist-language=C++
+*.rs text eol=lf linguist-language=Rust
+*.toml text eol=lf
+/Cargo.lock text eol=lf linguist-generated
+/Source/Https/cacert.pem text eol=lf
+*.md text eol=lf
+CMakeLists.txt text eol=lf
+/Addons/**/addon.ini text eol=lf
