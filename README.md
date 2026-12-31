@@ -53,6 +53,7 @@ On macOS, first set up the game in [CrossOver](https://www.codeweavers.com/cross
 
 <div align="center">
 
+[![Dungeon Runners Reborn website](https://img.shields.io/badge/Dungeon_Runners_Reborn-Website-994618?style=for-the-badge&labelColor=39251A)](https://dungeonrunnersreborn.com/)
 [![Dungeon Runners Community — Discord](https://img.shields.io/badge/Dungeon_Runners_Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/hpXWhuS9Yj)
 
 </div>
